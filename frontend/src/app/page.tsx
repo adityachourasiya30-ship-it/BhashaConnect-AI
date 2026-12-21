@@ -12,9 +12,16 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sparkles,
+  Plus,
+  X,
+  Hash,
+  ShieldAlert,
+  Zap,
 } from "lucide-react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "https://e3ibtzvoyr5uycvv7fwuytkl2u0fcxtt.lambda-url.us-east-1.on.aws";
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ||
+  "https://e3ibtzvoyr5uycvv7fwuytkl2u0fcxtt.lambda-url.us-east-1.on.aws";
 
 interface Order {
   order_id: string;
@@ -27,12 +34,25 @@ interface Order {
   ticket_status: string;
 }
 
+interface Telemetry {
+  engine: string;
+  detected_language: string;
+  intent: string;
+  matched_order_id: string;
+  sentiment: string;
+  priority: string;
+  ticket_id?: string | null;
+  latency_ms: number;
+}
+
 interface Message {
   role: "user" | "assistant";
   text: string;
   action?: string;
   reason?: string;
   dbMutated?: boolean;
+  telemetry?: Telemetry;
+  audioBase64?: string | null;
 }
 
 interface SpeechRecognitionInstance {
@@ -47,10 +67,33 @@ interface SpeechRecognitionInstance {
 }
 
 const SAMPLE_PROMPTS = [
-  { label: "Track Order (Hinglish)", order: "ORD-102", text: "Bhai mera ORD-102 abhi tak kahan pahuncha hai?" },
-  { label: "Change Address (Hinglish)", order: "ORD-102", text: "Mera delivery address change karke 77 Palasia Square, Indore kar do." },
-  { label: "Cancel Order (English)", order: "ORD-103", text: "Please cancel my ORD-103 keyboard order immediately." },
-  { label: "Escalate Issue (Hindi)", order: "ORD-101", text: "Watch ka box damaged aaya hai, mujhe manager se baat karni hai." },
+  {
+    label: "Track by Product (Hinglish)",
+    order: "ORD-102",
+    text: "Bhai mera earbuds wala order abhi tak kahan pahuncha hai?",
+  },
+  {
+    label: "Change Address (Hinglish)",
+    order: "ORD-102",
+    text: "Mera delivery address change karke 77 Palasia Square, Indore kar do.",
+  },
+  {
+    label: "Cancel Order (English)",
+    order: "ORD-103",
+    text: "Please cancel my keyboard order immediately and start refund.",
+  },
+  {
+    label: "Escalate Urgent (Hindi)",
+    order: "ORD-101",
+    text: "Smartwatch ka box damaged aaya hai, mujhe manager se turant baat karni hai!",
+  },
+];
+
+const DTMF_OPTIONS = [
+  { digit: "1", title: "Track Status", desc: "Live status & ETA" },
+  { digit: "2", title: "Check Address", desc: "Verify drop location" },
+  { digit: "3", title: "Cancel & Refund", desc: "Instant cancellation" },
+  { digit: "9", title: "Priority Agent", desc: "Raise human ticket" },
 ];
 
 export default function BhashaConnectConsole() {
@@ -60,20 +103,35 @@ export default function BhashaConnectConsole() {
   const [input, setInput] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const [listening, setListening] = useState<boolean>(false);
+  const [showKeypad, setShowKeypad] = useState<boolean>(false);
+  const [showNewOrderModal, setShowNewOrderModal] = useState<boolean>(false);
+
+  const [newOrderForm, setNewOrderForm] = useState({
+    customer_name: "",
+    item: "",
+    address: "",
+    amount: "₹2,499",
+    status: "Processing",
+    eta: "26 Dec 2026",
+  });
+
   const [messages, setMessages] = useState<Message[]>([
     {
       role: "assistant",
-      text: "Namaste! Main BhashaConnect hoon. Apna order status check karne, address update karne, ya issue resolve karne ke liye bolein ya type karein.",
+      text: "Namaste! Main BhashaConnect AI hoon. Apna order track karne, address badalne, ya issue resolve karne ke liye bolein, type karein, ya IVR Keypad use karein.",
     },
   ]);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const fetchOrders = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/orders`);
       const data = await res.json();
-      if (data.orders?.length) setOrders(data.orders);
+      if (data.orders?.length) {
+        setOrders(data.orders);
+      }
     } catch (err) {
       console.error("Failed to fetch orders:", err);
     }
@@ -84,6 +142,7 @@ export default function BhashaConnectConsole() {
     try {
       await fetch(`${API_BASE}/seed`, { method: "POST" });
       await fetchOrders();
+      setSelectedOrderId("ORD-102");
     } finally {
       setLoading(false);
     }
@@ -93,23 +152,75 @@ export default function BhashaConnectConsole() {
     fetchOrders();
   }, [fetchOrders]);
 
-  const playAudio = (base64Audio: string | null, fallbackText: string) => {
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  const playDtmfTone = (digit: string) => {
+    if (typeof window === "undefined") return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const freqs: Record<string, [number, number]> = {
+        "1": [697, 1209],
+        "2": [697, 1336],
+        "3": [697, 1477],
+        "9": [852, 1477],
+      };
+      const [f1, f2] = freqs[digit] || [770, 1336];
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc1.frequency.value = f1;
+      osc2.frequency.value = f2;
+      gain.gain.value = 0.08;
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc1.start();
+      osc2.start();
+      setTimeout(() => {
+        osc1.stop();
+        osc2.stop();
+        ctx.close().catch(() => {});
+      }, 160);
+    } catch {
+      // Ignore audio context block if browser restricts autoplay
+    }
+  };
+
+  const playAudio = (base64Audio: string | null | undefined, fallbackText: string) => {
     if (base64Audio) {
       const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
       audio.play().catch(() => {});
     } else if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(fallbackText);
       utterance.lang = "hi-IN";
       window.speechSynthesis.speak(utterance);
     }
   };
 
-  const sendMessage = async (customText?: string, customOrderId?: string) => {
+  const sendMessage = async (
+    customText?: string,
+    customOrderId?: string,
+    dtmfDigit?: string
+  ) => {
     const query = (customText ?? input).trim();
     const targetOrder = customOrderId ?? selectedOrderId;
     if (!query || loading) return;
 
-    setMessages((prev) => [...prev, { role: "user", text: `[${targetOrder}] ${query}` }]);
+    if (dtmfDigit) {
+      playDtmfTone(dtmfDigit);
+    }
+
+    const userDisplay = dtmfDigit
+      ? `[DTMF #${dtmfDigit} • ${targetOrder}] ${query}`
+      : `[${targetOrder}] ${query}`;
+
+    setMessages((prev) => [...prev, { role: "user", text: userDisplay }]);
     setInput("");
     setLoading(true);
 
@@ -121,10 +232,16 @@ export default function BhashaConnectConsole() {
           message: query,
           order_id: targetOrder,
           language,
+          dtmf_digit: dtmfDigit ?? null,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Resolution failed");
+
+      const matchedId = data.telemetry?.matched_order_id;
+      if (matchedId) {
+        setSelectedOrderId(matchedId);
+      }
 
       setMessages((prev) => [
         ...prev,
@@ -134,6 +251,8 @@ export default function BhashaConnectConsole() {
           action: data.action,
           reason: data.reason,
           dbMutated: data.db_mutated,
+          telemetry: data.telemetry,
+          audioBase64: data.audio_base64,
         },
       ]);
 
@@ -143,8 +262,49 @@ export default function BhashaConnectConsole() {
       const message = err instanceof Error ? err.message : "Resolution failed";
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", text: `Error: ${message}. Ensure backend & DynamoDB orders are seeded.` },
+        {
+          role: "assistant",
+          text: `Error: ${message}. Ensure backend & DynamoDB orders are seeded.`,
+        },
       ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCreateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newOrderForm.customer_name.trim() || !newOrderForm.item.trim() || !newOrderForm.address.trim()) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/orders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newOrderForm),
+      });
+      const data = await res.json();
+      if (res.ok && data.order?.order_id) {
+        await fetchOrders();
+        setSelectedOrderId(data.order.order_id);
+        setShowNewOrderModal(false);
+        setNewOrderForm({
+          customer_name: "",
+          item: "",
+          address: "",
+          amount: "₹2,499",
+          status: "Processing",
+          eta: "26 Dec 2026",
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            text: `New order ${data.order.order_id} (${data.order.item}) live DynamoDB mein add ho gaya hai. Ab aap ispar voice ya chat se test kar sakte hain!`,
+          },
+        ]);
+      }
     } finally {
       setLoading(false);
     }
@@ -185,17 +345,19 @@ export default function BhashaConnectConsole() {
       <div className="max-w-6xl mx-auto space-y-6">
         <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-800/80 pb-5">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30">
                 AWS Winter League 2026
               </span>
-              <span className="text-xs text-zinc-400">Bedrock • DynamoDB • Polly • Lambda</span>
+              <span className="text-xs text-zinc-400">
+                Amazon Nova Lite • DynamoDB • Polly • Lambda
+              </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1.5">
               BhashaConnect <span className="text-amber-400">AI</span>
             </h1>
             <p className="text-sm text-zinc-400">
-              Autonomous Hindi, English & Hinglish customer support with live DynamoDB execution.
+              Autonomous Hindi, English & Hinglish voice support with live DynamoDB execution.
             </p>
           </div>
 
@@ -217,55 +379,155 @@ export default function BhashaConnectConsole() {
         </header>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-7 bg-[#111115] border border-zinc-800/80 rounded-2xl p-5 flex flex-col justify-between min-h-[540px]">
+          <section className="lg:col-span-7 bg-[#111115] border border-zinc-800/80 rounded-2xl p-5 flex flex-col justify-between min-h-[560px]">
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
                 <div className="flex items-center gap-2 text-sm font-medium">
                   <Cpu className="w-4 h-4 text-amber-400" />
                   <span>AI Resolution Agent</span>
                 </div>
-                <select
-                  value={selectedOrderId}
-                  onChange={(e) => setSelectedOrderId(e.target.value)}
-                  className="bg-zinc-900 border border-zinc-800 text-xs rounded-lg px-2.5 py-1.5 text-zinc-200 focus:outline-none focus:border-amber-500/50"
-                >
-                  <option value="ORD-101">Active Context: ORD-101</option>
-                  <option value="ORD-102">Active Context: ORD-102</option>
-                  <option value="ORD-103">Active Context: ORD-103</option>
-                </select>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowKeypad((prev) => !prev)}
+                    className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border transition ${
+                      showKeypad
+                        ? "bg-amber-500/15 border-amber-500/50 text-amber-300"
+                        : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
+                    }`}
+                  >
+                    <Hash className="w-3.5 h-3.5" />
+                    <span>IVR Keypad</span>
+                  </button>
+
+                  <select
+                    value={selectedOrderId}
+                    onChange={(e) => setSelectedOrderId(e.target.value)}
+                    className="bg-zinc-900 border border-zinc-800 text-xs rounded-lg px-2.5 py-1.5 text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                  >
+                    {orders.length > 0 ? (
+                      orders.map((o) => (
+                        <option key={o.order_id} value={o.order_id}>
+                          Context: {o.order_id} ({o.item.split(" ")[0]})
+                        </option>
+                      ))
+                    ) : (
+                      <option value="ORD-102">Context: ORD-102</option>
+                    )}
+                  </select>
+                </div>
               </div>
 
-              <div className="space-y-3 max-h-[320px] overflow-y-auto pr-1">
+              {showKeypad && (
+                <div className="p-3 rounded-xl bg-zinc-950 border border-amber-500/30 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                    <span>Noisy Environment DTMF Fallback ({selectedOrderId})</span>
+                    <button
+                      onClick={() => setShowKeypad(false)}
+                      className="text-zinc-500 hover:text-zinc-300"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {DTMF_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.digit}
+                        disabled={loading}
+                        onClick={() =>
+                          sendMessage(
+                            `DTMF Press ${opt.digit}: ${opt.title}`,
+                            selectedOrderId,
+                            opt.digit
+                          )
+                        }
+                        className="p-2 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-amber-500/50 text-left transition disabled:opacity-50"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-bold text-amber-400">
+                            Press {opt.digit}
+                          </span>
+                          <span className="text-[10px] text-zinc-500">DTMF</span>
+                        </div>
+                        <p className="text-xs font-medium text-zinc-200 mt-0.5">{opt.title}</p>
+                        <p className="text-[10px] text-zinc-500">{opt.desc}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
                 {messages.map((msg, i) => (
                   <div
                     key={i}
                     className={`p-3.5 rounded-xl text-sm border ${
                       msg.role === "user"
                         ? "bg-zinc-900/90 border-zinc-800 ml-8 text-zinc-200"
-                        : "bg-zinc-950 border-zinc-800/90 mr-8 text-zinc-100"
+                        : "bg-zinc-950 border-zinc-800/90 mr-6 text-zinc-100"
                     }`}
                   >
-                    <p className="leading-relaxed">{msg.text}</p>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="leading-relaxed">{msg.text}</p>
+                      {msg.role === "assistant" && (
+                        <button
+                          onClick={() => playAudio(msg.audioBase64, msg.text)}
+                          title="Replay Voice"
+                          className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300 hover:border-amber-500/40 shrink-0 transition"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
                     {msg.action && (
-                      <div className="mt-2.5 pt-2 border-t border-zinc-800/80 flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
-                          ACTION: {msg.action}
-                        </span>
-                        {msg.dbMutated && (
-                          <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
-                            <CheckCircle2 className="w-3 h-3" /> DynamoDB Updated
+                      <div className="mt-2.5 pt-2 border-t border-zinc-800/80 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
+                            {msg.action}
                           </span>
+
+                          {msg.dbMutated && (
+                            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                              <CheckCircle2 className="w-3 h-3" /> DynamoDB Synced
+                            </span>
+                          )}
+
+                          {msg.telemetry?.priority === "HIGH" && (
+                            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 font-semibold">
+                              <ShieldAlert className="w-3 h-3" /> HIGH PRIORITY
+                              {msg.telemetry.ticket_id ? ` • ${msg.telemetry.ticket_id}` : ""}
+                            </span>
+                          )}
+
+                          <span className="text-zinc-500">{msg.reason}</span>
+                        </div>
+
+                        {msg.telemetry && (
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-zinc-400 bg-zinc-900/70 px-2.5 py-1 rounded-md border border-zinc-800/70">
+                            <span className="flex items-center gap-1 text-amber-400/90">
+                              <Zap className="w-3 h-3" /> {msg.telemetry.engine}
+                            </span>
+                            <span>•</span>
+                            <span>Lang: {msg.telemetry.detected_language}</span>
+                            <span>•</span>
+                            <span>Order: {msg.telemetry.matched_order_id}</span>
+                            <span>•</span>
+                            <span>Sentiment: {msg.telemetry.sentiment}</span>
+                            <span>•</span>
+                            <span className="text-emerald-400">{msg.telemetry.latency_ms}ms</span>
+                          </div>
                         )}
-                        <span className="text-zinc-500">{msg.reason}</span>
                       </div>
                     )}
                   </div>
                 ))}
                 {loading && (
                   <div className="text-xs text-amber-400 animate-pulse flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> Resolving & syncing DynamoDB...
+                    <Sparkles className="w-3.5 h-3.5" /> Amazon Nova Lite resolving & syncing DynamoDB...
                   </div>
                 )}
+                <div ref={chatEndRef} />
               </div>
             </div>
 
@@ -302,7 +564,7 @@ export default function BhashaConnectConsole() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && sendMessage()}
-                  placeholder="Type or speak in Hinglish (e.g., ORD-102 ka address change karo)..."
+                  placeholder="Speak or type in Hinglish (e.g., Mera earbuds ka address Indore kar do)..."
                   className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500/50"
                 />
 
@@ -322,23 +584,89 @@ export default function BhashaConnectConsole() {
             <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <Database className="w-4 h-4 text-emerald-400" />
-                <span>Live Amazon DynamoDB Table</span>
+                <span>Live Amazon DynamoDB</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setShowNewOrderModal((prev) => !prev)}
+                  className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25 text-amber-300 transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Order</span>
+                </button>
                 <button
                   onClick={handleSeed}
                   className="text-xs px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-emerald-500/40 text-emerald-300 transition"
                 >
-                  Seed Orders
+                  Reset Demo
                 </button>
                 <button
                   onClick={fetchOrders}
+                  title="Refresh DynamoDB"
                   className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-400"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
+
+            {showNewOrderModal && (
+              <form
+                onSubmit={handleCreateOrder}
+                className="p-3.5 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between font-semibold text-amber-300">
+                  <span>Add Live Order to DynamoDB</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewOrderModal(false)}
+                    className="text-zinc-500 hover:text-zinc-300"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    required
+                    placeholder="Customer Name (e.g. Aditya)"
+                    value={newOrderForm.customer_name}
+                    onChange={(e) =>
+                      setNewOrderForm({ ...newOrderForm, customer_name: e.target.value })
+                    }
+                    className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-amber-500/50"
+                  />
+                  <input
+                    required
+                    placeholder="Product (e.g. Sony Headphones)"
+                    value={newOrderForm.item}
+                    onChange={(e) => setNewOrderForm({ ...newOrderForm, item: e.target.value })}
+                    className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-amber-500/50"
+                  />
+                </div>
+                <input
+                  required
+                  placeholder="Delivery Address (e.g. 14 Lashkar, Gwalior)"
+                  value={newOrderForm.address}
+                  onChange={(e) => setNewOrderForm({ ...newOrderForm, address: e.target.value })}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-amber-500/50"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    placeholder="Amount (₹2,499)"
+                    value={newOrderForm.amount}
+                    onChange={(e) => setNewOrderForm({ ...newOrderForm, amount: e.target.value })}
+                    className="w-28 bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-amber-500/50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold transition"
+                  >
+                    Save to AWS
+                  </button>
+                </div>
+              </form>
+            )}
 
             {orders.length === 0 ? (
               <div className="p-6 text-center border border-dashed border-zinc-800 rounded-xl space-y-2">
@@ -354,7 +682,7 @@ export default function BhashaConnectConsole() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-3 max-h-[410px] overflow-y-auto pr-1">
                 {orders.map((ord) => (
                   <div
                     key={ord.order_id}
@@ -381,11 +709,21 @@ export default function BhashaConnectConsole() {
                         {ord.status}
                       </span>
                     </div>
-                    <p className="text-xs text-zinc-300 mt-1">{ord.item} ({ord.amount})</p>
+                    <p className="text-xs text-zinc-300 mt-1">
+                      {ord.item} ({ord.amount})
+                    </p>
                     <p className="text-[11px] text-zinc-400 mt-1">📍 {ord.address}</p>
                     <div className="flex items-center justify-between mt-2 pt-2 border-t border-zinc-800/60 text-[11px] text-zinc-500">
                       <span>ETA: {ord.eta}</span>
-                      <span className="text-zinc-300">Ticket: {ord.ticket_status}</span>
+                      <span
+                        className={
+                          ord.ticket_status.includes("HIGH PRIORITY")
+                            ? "text-red-400 font-semibold"
+                            : "text-zinc-300"
+                        }
+                      >
+                        Ticket: {ord.ticket_status}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -394,7 +732,9 @@ export default function BhashaConnectConsole() {
 
             <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800/80 text-[11px] text-zinc-400 flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>Voice synthesis powered by Amazon Polly (Kajal Neural) with Web Speech fallback.</span>
+              <span>
+                Voice synthesis powered by Amazon Polly (Kajal Neural) with Web Speech fallback.
+              </span>
             </div>
           </aside>
         </div>
