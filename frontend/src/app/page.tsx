@@ -6,7 +6,6 @@ import {
   MicOff,
   Send,
   Database,
-  Cpu,
   Volume2,
   RefreshCw,
   CheckCircle2,
@@ -17,6 +16,9 @@ import {
   Hash,
   ShieldAlert,
   Zap,
+  PhoneCall,
+  Truck,
+  Bot,
 } from "lucide-react";
 
 const API_BASE =
@@ -36,6 +38,7 @@ interface Order {
 
 interface Telemetry {
   engine: string;
+  bedrock_status?: string;
   detected_language: string;
   intent: string;
   matched_order_id: string;
@@ -68,24 +71,20 @@ interface SpeechRecognitionInstance {
 
 const SAMPLE_PROMPTS = [
   {
-    label: "Track by Product (Hinglish)",
-    order: "ORD-102",
-    text: "Bhai mera earbuds wala order abhi tak kahan pahuncha hai?",
+    label: "Prevent RTO (Change Address)",
+    text: "Bhai main office mein hoon, delivery address badal ke 77 Palasia Square Indore kar do.",
   },
   {
-    label: "Change Address (Hinglish)",
-    order: "ORD-102",
-    text: "Mera delivery address change karke 77 Palasia Square, Indore kar do.",
+    label: "Track Latest Order",
+    text: "Mera naya order abhi tak kahan pahuncha hai aur kab deliver hoga?",
   },
   {
-    label: "Cancel Order (English)",
-    order: "ORD-103",
-    text: "Please cancel my keyboard order immediately and start refund.",
+    label: "Instant Cancel & Refund",
+    text: "Please cancel my keyboard order immediately and initiate refund.",
   },
   {
-    label: "Escalate Urgent (Hindi)",
-    order: "ORD-101",
-    text: "Smartwatch ka box damaged aaya hai, mujhe manager se turant baat karni hai!",
+    label: "Escalate Damaged Item",
+    text: "Watch ka box damaged aaya hai, mujhe manager se turant baat karni hai!",
   },
 ];
 
@@ -105,20 +104,21 @@ export default function BhashaConnectConsole() {
   const [listening, setListening] = useState<boolean>(false);
   const [showKeypad, setShowKeypad] = useState<boolean>(false);
   const [showNewOrderModal, setShowNewOrderModal] = useState<boolean>(false);
+  const [resolvedCount, setResolvedCount] = useState<number>(0);
 
   const [newOrderForm, setNewOrderForm] = useState({
     customer_name: "",
     item: "",
     address: "",
     amount: "₹2,499",
-    status: "Processing",
-    eta: "26 Dec 2026",
+    status: "Out for Delivery",
+    eta: "Tomorrow by 6:00 PM",
   });
 
   const [messages, setMessages] = useState<Message[]>([
     {
       role: "assistant",
-      text: "Namaste! Main BhashaConnect AI hoon. Apna order track karne, address badalne, ya issue resolve karne ke liye bolein, type karein, ya IVR Keypad use karein.",
+      text: "Namaste! Main BhashaConnect AI hoon—Indian D2C orders ke liye autonomous Hinglish voice support. Apne active order ka status poochein, delivery address badlein (RTO bachane ke liye), ya naya order add karke test karein.",
     },
   ]);
 
@@ -143,6 +143,7 @@ export default function BhashaConnectConsole() {
       await fetch(`${API_BASE}/seed`, { method: "POST" });
       await fetchOrders();
       setSelectedOrderId("ORD-102");
+      setResolvedCount(0);
     } finally {
       setLoading(false);
     }
@@ -187,7 +188,7 @@ export default function BhashaConnectConsole() {
         ctx.close().catch(() => {});
       }, 160);
     } catch {
-      // Ignore audio context block if browser restricts autoplay
+      // Ignore if blocked
     }
   };
 
@@ -216,9 +217,8 @@ export default function BhashaConnectConsole() {
       playDtmfTone(dtmfDigit);
     }
 
-    const userDisplay = dtmfDigit
-      ? `[DTMF #${dtmfDigit} • ${targetOrder}] ${query}`
-      : `[${targetOrder}] ${query}`;
+    const userDisplay = dtmfDigit ? `[DTMF #${dtmfDigit}] ${query}` : query;
+    const historyPayload = messages.slice(-4).map((m) => ({ role: m.role, text: m.text }));
 
     setMessages((prev) => [...prev, { role: "user", text: userDisplay }]);
     setInput("");
@@ -233,6 +233,7 @@ export default function BhashaConnectConsole() {
           order_id: targetOrder,
           language,
           dtmf_digit: dtmfDigit ?? null,
+          history: historyPayload,
         }),
       });
       const data = await res.json();
@@ -242,6 +243,7 @@ export default function BhashaConnectConsole() {
       if (matchedId) {
         setSelectedOrderId(matchedId);
       }
+      setResolvedCount((c) => c + 1);
 
       setMessages((prev) => [
         ...prev,
@@ -264,7 +266,7 @@ export default function BhashaConnectConsole() {
         ...prev,
         {
           role: "assistant",
-          text: `Error: ${message}. Ensure backend & DynamoDB orders are seeded.`,
+          text: `Error: ${message}. Click "Reset Demo" on the right panel to initialize orders.`,
         },
       ]);
     } finally {
@@ -285,7 +287,9 @@ export default function BhashaConnectConsole() {
         body: JSON.stringify(newOrderForm),
       });
       const data = await res.json();
-      if (res.ok && data.order?.order_id) {
+      if (!res.ok) throw new Error(data.detail || "Failed to create order");
+
+      if (data.order?.order_id) {
         await fetchOrders();
         setSelectedOrderId(data.order.order_id);
         setShowNewOrderModal(false);
@@ -294,17 +298,20 @@ export default function BhashaConnectConsole() {
           item: "",
           address: "",
           amount: "₹2,499",
-          status: "Processing",
-          eta: "26 Dec 2026",
+          status: "Out for Delivery",
+          eta: "Tomorrow by 6:00 PM",
         });
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
-            text: `New order ${data.order.order_id} (${data.order.item}) live DynamoDB mein add ho gaya hai. Ab aap ispar voice ya chat se test kar sakte hain!`,
+            text: `Active Caller switched to ${data.order.customer_name} (${data.order.order_id} • ${data.order.item}). Ab aap is order ke baare mein kuch bhi pooch ya update kar sakte hain!`,
           },
         ]);
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save order";
+      alert(`Order save failed: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -340,24 +347,28 @@ export default function BhashaConnectConsole() {
     recognition.start();
   };
 
+  const activeOrder = orders.find((o) => o.order_id === selectedOrderId) || orders[0];
+  const rtoSavedCount = orders.filter((o) => o.ticket_status.includes("RTO Saved")).length;
+  const escalatedCount = orders.filter((o) => o.ticket_status.includes("HIGH PRIORITY")).length;
+
   return (
     <div className="min-h-screen bg-[#09090B] text-zinc-100 p-4 md:p-8 font-sans">
-      <div className="max-w-6xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-5">
         <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-800/80 pb-5">
           <div>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30">
-                AWS Winter League 2026
+                D2C RTO & Support Automation
               </span>
               <span className="text-xs text-zinc-400">
-                Amazon Nova Lite • DynamoDB • Polly • Lambda
+                Amazon Nova Lite • DynamoDB • Polly Neural • Lambda
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight mt-1.5">
               BhashaConnect <span className="text-amber-400">AI</span>
             </h1>
-            <p className="text-sm text-zinc-400">
-              Autonomous Hindi, English & Hinglish voice support with live DynamoDB execution.
+            <p className="text-sm text-zinc-400 mt-0.5">
+              Solves Tier-2/3 Hinglish call-center overload & Return-to-Origin (RTO) losses with autonomous voice actions.
             </p>
           </div>
 
@@ -378,19 +389,53 @@ export default function BhashaConnectConsole() {
           </div>
         </header>
 
+        {/* Live Business Impact Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-[#111115] border border-zinc-800/80 rounded-xl px-4 py-3 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-zinc-500">Zero-Human Resolutions</p>
+              <p className="text-xl font-bold text-zinc-100 mt-0.5">{resolvedCount} Queries</p>
+            </div>
+            <Bot className="w-5 h-5 text-amber-400" />
+          </div>
+          <div className="bg-[#111115] border border-zinc-800/80 rounded-xl px-4 py-3 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-zinc-500">RTO Deliveries Saved</p>
+              <p className="text-xl font-bold text-emerald-400 mt-0.5">{rtoSavedCount} Orders</p>
+            </div>
+            <Truck className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div className="bg-[#111115] border border-zinc-800/80 rounded-xl px-4 py-3 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-zinc-500">Priority Human Tickets</p>
+              <p className="text-xl font-bold text-red-400 mt-0.5">{escalatedCount} Escalated</p>
+            </div>
+            <ShieldAlert className="w-5 h-5 text-red-400" />
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <section className="lg:col-span-7 bg-[#111115] border border-zinc-800/80 rounded-2xl p-5 flex flex-col justify-between min-h-[560px]">
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <Cpu className="w-4 h-4 text-amber-400" />
-                  <span>AI Resolution Agent</span>
+            <div className="space-y-3.5">
+              {/* Active Caller Context Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950 border border-zinc-800/90 rounded-xl px-3.5 py-2.5">
+                <div className="flex items-center gap-2 text-xs">
+                  <PhoneCall className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="text-zinc-400">Active Caller:</span>
+                  {activeOrder ? (
+                    <span className="font-semibold text-zinc-100">
+                      {activeOrder.customer_name}{" "}
+                      <span className="text-amber-400 font-mono">({activeOrder.order_id})</span>
+                    </span>
+                  ) : (
+                    <span className="text-zinc-300">{selectedOrderId}</span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setShowKeypad((prev) => !prev)}
-                    className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border transition ${
+                    className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border transition ${
                       showKeypad
                         ? "bg-amber-500/15 border-amber-500/50 text-amber-300"
                         : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
@@ -403,16 +448,16 @@ export default function BhashaConnectConsole() {
                   <select
                     value={selectedOrderId}
                     onChange={(e) => setSelectedOrderId(e.target.value)}
-                    className="bg-zinc-900 border border-zinc-800 text-xs rounded-lg px-2.5 py-1.5 text-zinc-200 focus:outline-none focus:border-amber-500/50"
+                    className="bg-zinc-900 border border-zinc-800 text-xs rounded-lg px-2.5 py-1 text-zinc-200 focus:outline-none focus:border-amber-500/50"
                   >
                     {orders.length > 0 ? (
                       orders.map((o) => (
                         <option key={o.order_id} value={o.order_id}>
-                          Context: {o.order_id} ({o.item.split(" ")[0]})
+                          {o.order_id} • {o.customer_name} ({o.item.split(" ")[0]})
                         </option>
                       ))
                     ) : (
-                      <option value="ORD-102">Context: ORD-102</option>
+                      <option value="ORD-102">ORD-102</option>
                     )}
                   </select>
                 </div>
@@ -463,7 +508,7 @@ export default function BhashaConnectConsole() {
                     key={i}
                     className={`p-3.5 rounded-xl text-sm border ${
                       msg.role === "user"
-                        ? "bg-zinc-900/90 border-zinc-800 ml-8 text-zinc-200"
+                        ? "bg-zinc-900/90 border-zinc-800 ml-10 text-zinc-200"
                         : "bg-zinc-950 border-zinc-800/90 mr-6 text-zinc-100"
                     }`}
                   >
@@ -509,11 +554,9 @@ export default function BhashaConnectConsole() {
                               <Zap className="w-3 h-3" /> {msg.telemetry.engine}
                             </span>
                             <span>•</span>
-                            <span>Lang: {msg.telemetry.detected_language}</span>
-                            <span>•</span>
                             <span>Order: {msg.telemetry.matched_order_id}</span>
                             <span>•</span>
-                            <span>Sentiment: {msg.telemetry.sentiment}</span>
+                            <span>Lang: {msg.telemetry.detected_language}</span>
                             <span>•</span>
                             <span className="text-emerald-400">{msg.telemetry.latency_ms}ms</span>
                           </div>
@@ -524,7 +567,7 @@ export default function BhashaConnectConsole() {
                 ))}
                 {loading && (
                   <div className="text-xs text-amber-400 animate-pulse flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> Amazon Nova Lite resolving & syncing DynamoDB...
+                    <Sparkles className="w-3.5 h-3.5" /> Resolving & syncing DynamoDB...
                   </div>
                 )}
                 <div ref={chatEndRef} />
@@ -536,10 +579,7 @@ export default function BhashaConnectConsole() {
                 {SAMPLE_PROMPTS.map((sample, idx) => (
                   <button
                     key={idx}
-                    onClick={() => {
-                      setSelectedOrderId(sample.order);
-                      sendMessage(sample.text, sample.order);
-                    }}
+                    onClick={() => sendMessage(sample.text)}
                     className="text-[11px] px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition"
                   >
                     {sample.label}
@@ -564,7 +604,7 @@ export default function BhashaConnectConsole() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && sendMessage()}
-                  placeholder="Speak or type in Hinglish (e.g., Mera earbuds ka address Indore kar do)..."
+                  placeholder="Type or speak naturally (e.g., Mera naya order check karo / Address Indore kar do)..."
                   className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500/50"
                 />
 
@@ -584,7 +624,7 @@ export default function BhashaConnectConsole() {
             <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
               <div className="flex items-center gap-2 text-sm font-medium">
                 <Database className="w-4 h-4 text-emerald-400" />
-                <span>Live Amazon DynamoDB</span>
+                <span>Live D2C Orders (DynamoDB)</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -616,7 +656,7 @@ export default function BhashaConnectConsole() {
                 className="p-3.5 rounded-xl bg-zinc-950 border border-amber-500/40 space-y-2.5 text-xs"
               >
                 <div className="flex items-center justify-between font-semibold text-amber-300">
-                  <span>Add Live Order to DynamoDB</span>
+                  <span>Create Customer Order (Auto-Selects Caller)</span>
                   <button
                     type="button"
                     onClick={() => setShowNewOrderModal(false)}
@@ -662,7 +702,7 @@ export default function BhashaConnectConsole() {
                     disabled={loading}
                     className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold transition"
                   >
-                    Save to AWS
+                    Save & Switch Caller
                   </button>
                 </div>
               </form>
@@ -719,10 +759,12 @@ export default function BhashaConnectConsole() {
                         className={
                           ord.ticket_status.includes("HIGH PRIORITY")
                             ? "text-red-400 font-semibold"
+                            : ord.ticket_status.includes("RTO Saved")
+                            ? "text-emerald-400 font-semibold"
                             : "text-zinc-300"
                         }
                       >
-                        Ticket: {ord.ticket_status}
+                        {ord.ticket_status}
                       </span>
                     </div>
                   </div>

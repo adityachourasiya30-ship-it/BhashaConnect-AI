@@ -5,7 +5,7 @@ import time
 import random
 import base64
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List
 import boto3
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,21 +33,27 @@ bedrock = boto3.client("bedrock-runtime", region_name=AWS_REGION)
 polly = boto3.client("polly", region_name=AWS_REGION)
 
 
+class ChatTurn(BaseModel):
+    role: str
+    text: str
+
+
 class ResolveRequest(BaseModel):
     message: str
     order_id: Optional[str] = "ORD-102"
     language: str = "Hinglish"
     dtmf_digit: Optional[str] = None
+    history: Optional[List[ChatTurn]] = []
 
 
 class CreateOrderRequest(BaseModel):
     order_id: Optional[str] = None
     customer_name: str
     item: str
-    status: str = "Processing"
-    eta: str = "25 Dec 2026"
+    status: str = "Out for Delivery"
+    eta: str = "Tomorrow by 6:00 PM"
     address: str
-    amount: str = "₹1,999"
+    amount: str = "₹2,499"
 
 
 DEMO_ORDERS = [
@@ -96,6 +102,9 @@ def health():
 
 @app.post("/seed")
 def seed_orders():
+    existing = table.scan().get("Items", [])
+    for item in existing:
+        table.delete_item(Key={"order_id": item["order_id"]})
     for order in DEMO_ORDERS:
         table.put_item(Item=order)
     return {"message": "Reset & seeded 3 demo orders into DynamoDB", "orders": DEMO_ORDERS}
@@ -110,19 +119,26 @@ def get_orders():
 
 @app.post("/orders")
 def create_order(req: CreateOrderRequest):
+    existing = table.scan().get("Items", [])
+    max_num = 103
+    for o in existing:
+        m = re.search(r"ORD-(\d+)", str(o.get("order_id", "")).upper())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+
     oid = (
         req.order_id.strip().upper()
         if req.order_id and req.order_id.strip()
-        else f"ORD-{random.randint(104, 999)}"
+        else f"ORD-{max_num + 1}"
     )
     new_item = {
         "order_id": oid,
         "customer_name": req.customer_name.strip(),
         "item": req.item.strip(),
-        "status": req.status.strip(),
-        "eta": req.eta.strip(),
+        "status": req.status.strip() or "Out for Delivery",
+        "eta": req.eta.strip() or "Tomorrow by 6:00 PM",
         "address": req.address.strip(),
-        "amount": req.amount.strip(),
+        "amount": req.amount.strip() or "₹2,499",
         "ticket_status": "None",
     }
     table.put_item(Item=new_item)
@@ -146,32 +162,47 @@ def synthesize_voice(text: str) -> Optional[str]:
 def match_order_from_context(message: str, fallback_id: str, all_orders: list) -> dict:
     orders_map = {o["order_id"].upper(): o for o in all_orders}
     msg_upper = message.upper()
-
-    explicit_match = re.search(r"\bORD-\d+\b", msg_upper)
-    if explicit_match and explicit_match.group(0) in orders_map:
-        return orders_map[explicit_match.group(0)]
-
     msg_lower = message.lower()
-    for o in all_orders:
-        item_words = [w for w in o.get("item", "").lower().split() if len(w) > 3]
-        name_words = [w for w in o.get("customer_name", "").lower().split() if len(w) > 3]
-        if any(w in msg_lower for w in item_words + name_words):
+
+    # 1. Match ORD-104, ORD 104, ORD104, or standalone 3-digit order number
+    explicit_match = re.search(r"\bORD[\s-]?(\d+)\b", msg_upper)
+    if explicit_match:
+        candidate = f"ORD-{explicit_match.group(1)}"
+        if candidate in orders_map:
+            return orders_map[candidate]
+
+    num_match = re.search(r"\b(1\d{2})\b", msg_upper)
+    if num_match:
+        candidate = f"ORD-{num_match.group(1)}"
+        if candidate in orders_map:
+            return orders_map[candidate]
+
+    # 2. Match "naya / new / latest / recent" order
+    if any(k in msg_lower for k in ["naya", "new", "latest", "recent", "abhi add", "abhi banaya"]):
+        return all_orders[-1]
+
+    # 3. Match by product name or customer name (any word >= 2 chars)
+    stop_words = {"order", "mera", "meri", "mere", "status", "address", "cancel", "change", "karo", "kardo", "hai", "the", "for", "and"}
+    for o in reversed(all_orders):
+        item_words = [w for w in re.findall(r"[a-z0-9]+", o.get("item", "").lower()) if len(w) >= 2 and w not in stop_words]
+        name_words = [w for w in re.findall(r"[a-z0-9]+", o.get("customer_name", "").lower()) if len(w) >= 2 and w not in stop_words]
+        if any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in item_words + name_words):
             return o
 
-    return orders_map.get(fallback_id.upper(), all_orders[0])
+    return orders_map.get(fallback_id.upper(), all_orders[-1])
 
 
 def detect_sentiment_and_language(message: str, selected_lang: str) -> tuple[str, str]:
     msg_lower = message.lower()
     frustrated_words = [
-        "angry", "worst", "late", "delay", "urgent", "jaldi", "bakwas",
-        "fraud", "damage", "toota", "broken", "complaint", "refund", "kab tak"
+        "angry", "worst", "late", "delay", "urgent", "jaldi", "bakwas", "kharab",
+        "fraud", "damage", "toota", "broken", "complaint", "refund", "kab tak", "wtf"
     ]
     sentiment = "Frustrated" if any(w in msg_lower for w in frustrated_words) else "Neutral"
 
     if any("\u0900" <= ch <= "\u097f" for ch in message):
         detected_lang = "Hindi (Devanagari)"
-    elif any(w in msg_lower for w in ["mera", "karo", "kardo", "kar do", "hai", "kahan", "kab", "nahi", "pata", "bhej"]):
+    elif any(w in msg_lower for w in ["mera", "karo", "kardo", "kar do", "hai", "kahan", "kab", "nahi", "pata", "bhej", "kya", "mujhe", "bhai"]):
         detected_lang = "Hinglish"
     else:
         detected_lang = selected_lang or "English"
@@ -179,21 +210,51 @@ def detect_sentiment_and_language(message: str, selected_lang: str) -> tuple[str
     return sentiment, detected_lang
 
 
+def extract_clean_address(message: str) -> str:
+    patterns = [
+        r"(?i)(?:address|pata|location)\s+(?:change\s+)?(?:karke|kar\s*ke|to|is|:)?\s*(.+)",
+        r"(?i)(?:deliver\s+to|shift\s+to|bhej\s+do|send\s+to)\s+(.+)",
+        r"(?i)(?:karke|kar\s*ke)\s+(.+)",
+    ]
+    extracted = message
+    for pat in patterns:
+        m = re.search(pat, message)
+        if m and len(m.group(1).strip()) >= 4:
+            extracted = m.group(1).strip()
+            break
+    extracted = re.sub(r"(?i)\s*(?:kar\s*do|kardo|karo|bhej\s*do|please|pls|\.)+$", "", extracted).strip()
+    return extracted if len(extracted) >= 4 else message.strip()
+
+
 def local_hinglish_fallback(message: str, order: dict, language: str) -> dict:
-    msg_lower = message.lower()
+    msg_lower = message.lower().strip()
     order_id = order["order_id"]
     sentiment, detected_lang = detect_sentiment_and_language(message, language)
 
-    if any(k in msg_lower for k in ["address", "pata", "location", "shift", "deliver to", "indore", "bhopal", "gwalior", "delhi", "mumbai"]):
-        cleaned_addr = re.sub(
-            r"(?i).*?(?:karke|to|address|pata)\s+", "", message
-        ).strip()
-        cleaned_addr = re.sub(r"(?i)\s*(?:kar do|kardo|karo|please|\.)+$", "", cleaned_addr).strip()
-        new_addr = cleaned_addr if len(cleaned_addr) > 5 else message
+    # 1. Greetings / Capability queries
+    if re.fullmatch(r"(hi|hello|hey|namaste|hii+|helo|start|help|kya kar sakte ho.*)", msg_lower):
         reply = (
-            f"Your delivery address for {order_id} ({order.get('item')}) has been updated to {new_addr}."
+            f"Namaste {order.get('customer_name')}! I am currently viewing your {order.get('item')} ({order_id}, Status: {order.get('status')}). You can ask me to track it, change the delivery address, cancel, or escalate an issue."
             if language == "English"
-            else f"Ji bilkul! Aapke {order.get('item')} ({order_id}) ka delivery address update karke {new_addr} kar diya gaya hai."
+            else f"Namaste {order.get('customer_name')}! Abhi aapka active order {order_id} ({order.get('item')}) hai jo '{order.get('status')}' hai. Aap iska status pooch sakte hain, address badal sakte hain, ya cancel/complaint kar sakte hain."
+        )
+        return {
+            "reply": reply,
+            "action": "NONE",
+            "target_order_id": order_id,
+            "new_address": None,
+            "sentiment": "Neutral",
+            "detected_language": detected_lang,
+            "reason": "Greeting & active order context shared",
+        }
+
+    # 2. Address update (prevents RTO)
+    if any(k in msg_lower for k in ["address", "pata", "location", "shift", "deliver to", "bhej do", "badal", "change"]) and not any(k in msg_lower for k in ["cancel", "refund", "damage"]):
+        new_addr = extract_clean_address(message)
+        reply = (
+            f"Done! Delivery address for {order.get('item')} ({order_id}) is updated to {new_addr} to prevent delivery failure."
+            if language == "English"
+            else f"Ji bilkul! Aapke {order.get('item')} ({order_id}) ka delivery address update karke '{new_addr}' kar diya gaya hai taaki delivery miss na ho."
         )
         return {
             "reply": reply,
@@ -202,24 +263,25 @@ def local_hinglish_fallback(message: str, order: dict, language: str) -> dict:
             "new_address": new_addr,
             "sentiment": sentiment,
             "detected_language": detected_lang,
-            "reason": "Delivery address updated in DynamoDB",
+            "reason": "Delivery address updated (RTO prevented)",
         }
 
-    if any(k in msg_lower for k in ["cancel", "radd", "band karo", "nahi chahiye"]):
+    # 3. Cancel order
+    if any(k in msg_lower for k in ["cancel", "radd", "band karo", "nahi chahiye", "wapas"]):
         if order.get("status") == "Delivered":
             return {
-                "reply": f"Order {order_id} already deliver ho chuka hai, isliye cancel nahi ho sakta. Return ke liye priority human specialist se connect kar raha hoon.",
+                "reply": f"Order {order_id} ({order.get('item')}) already deliver ho chuka hai, isliye direct cancel nahi ho sakta. Maine return pickup ke liye priority specialist ticket raise kar diya hai.",
                 "action": "ESCALATE_HUMAN",
                 "target_order_id": order_id,
                 "new_address": None,
                 "sentiment": "Frustrated",
                 "detected_language": detected_lang,
-                "reason": "Cancel requested on already delivered item",
+                "reason": "Return requested on delivered order",
             }
         reply = (
-            f"Your order {order_id} has been cancelled and a refund of {order.get('amount')} has been initiated."
+            f"Order {order_id} ({order.get('item')}) has been cancelled and a refund of {order.get('amount')} is initiated."
             if language == "English"
-            else f"Aapka order {order_id} cancel kar diya gaya hai aur {order.get('amount')} ka refund initiate ho gaya hai."
+            else f"Aapka order {order_id} ({order.get('item')}) cancel kar diya gaya hai aur {order.get('amount')} ka refund initiate ho gaya hai."
         )
         return {
             "reply": reply,
@@ -228,14 +290,15 @@ def local_hinglish_fallback(message: str, order: dict, language: str) -> dict:
             "new_address": None,
             "sentiment": sentiment,
             "detected_language": detected_lang,
-            "reason": "Order cancelled on customer request",
+            "reason": "Order cancelled & refund initiated",
         }
 
-    if any(k in msg_lower for k in ["damage", "toota", "broken", "manager", "human", "agent", "refund", "complaint", "escalate"]):
+    # 4. Escalate / Damaged / Refund dispute
+    if any(k in msg_lower for k in ["damage", "toota", "broken", "kharab", "manager", "human", "agent", "refund", "complaint", "escalate", "late"]):
         reply = (
-            f"I have escalated {order_id} to a priority support specialist who will call you shortly."
+            f"I have escalated {order_id} ({order.get('item')}) to a priority human specialist who will call you within 15 minutes."
             if language == "English"
-            else f"Maafi chahte hain! Order {order_id} ke liye priority human specialist ticket raise kar diya hai, wo aapko jaldi call karenge."
+            else f"Maafi chahte hain! Order {order_id} ({order.get('item')}) ke liye high-priority human specialist ticket raise kar diya hai, wo aapko 15 minute mein call karenge."
         )
         return {
             "reply": reply,
@@ -244,13 +307,14 @@ def local_hinglish_fallback(message: str, order: dict, language: str) -> dict:
             "new_address": None,
             "sentiment": "Frustrated",
             "detected_language": detected_lang,
-            "reason": "Priority escalation ticket created",
+            "reason": "Priority human escalation ticket raised",
         }
 
+    # 5. Default contextual status & details reply
     reply = (
-        f"Order {order_id} ({order.get('item')}) is currently {order.get('status')}. Expected delivery: {order.get('eta')} at {order.get('address')}."
+        f"{order.get('customer_name')}, your order {order_id} ({order.get('item')}, {order.get('amount')}) is currently '{order.get('status')}'. Expected delivery: {order.get('eta')} at {order.get('address')}."
         if language == "English"
-        else f"Aapka order {order_id} ({order.get('item')}) abhi '{order.get('status')}' hai. Delivery {order.get('eta')} tak {order.get('address')} par hogi."
+        else f"{order.get('customer_name')} ji, aapka order {order_id} ({order.get('item')}, {order.get('amount')}) abhi '{order.get('status')}' hai. Delivery {order.get('eta')} tak '{order.get('address')}' par scheduled hai."
     )
     return {
         "reply": reply,
@@ -259,7 +323,7 @@ def local_hinglish_fallback(message: str, order: dict, language: str) -> dict:
         "new_address": None,
         "sentiment": sentiment,
         "detected_language": detected_lang,
-        "reason": "Order status fetched from DynamoDB",
+        "reason": "Live order details fetched from DynamoDB",
     }
 
 
@@ -271,11 +335,13 @@ def invoke_amazon_nova(system_prompt: str, user_prompt: str) -> tuple[dict, str]
                 modelId=model_id,
                 messages=[{"role": "user", "content": [{"text": user_prompt}]}],
                 system=[{"text": system_prompt}],
-                inferenceConfig={"maxTokens": 400, "temperature": 0.2},
+                inferenceConfig={"maxTokens": 450, "temperature": 0.2},
             )
             raw_output = bedrock_res["output"]["message"]["content"][0]["text"].strip()
-            cleaned = raw_output.replace("```json", "").replace("```", "").strip()
-            return json.loads(cleaned), model_id
+            json_match = re.search(r"\{.*\}", raw_output, re.DOTALL)
+            if not json_match:
+                raise ValueError("No JSON object returned by Nova")
+            return json.loads(json_match.group(0)), model_id
         except Exception as err:
             last_error = err
             continue
@@ -289,9 +355,9 @@ def resolve_query(req: ResolveRequest):
     scan_res = table.scan()
     all_orders = sorted(scan_res.get("Items", []), key=lambda x: x["order_id"])
     if not all_orders:
-        raise HTTPException(status_code=404, detail="No orders found in DynamoDB. Click Seed Orders first.")
+        raise HTTPException(status_code=404, detail="No orders found in DynamoDB. Click Reset Demo first.")
 
-    fallback_id = req.order_id.strip().upper() if req.order_id else "ORD-102"
+    fallback_id = req.order_id.strip().upper() if req.order_id else all_orders[-1]["order_id"]
     matched_order = match_order_from_context(req.message, fallback_id, all_orders)
     order_id = matched_order["order_id"]
 
@@ -305,40 +371,50 @@ def resolve_query(req: ResolveRequest):
         }
         effective_message = dtmf_map.get(req.dtmf_digit, req.message)
 
-    system_prompt = """You are BhashaConnect, an autonomous Indian D2C customer support AI agent.
-You understand Hindi, English, and code-mixed Hinglish seamlessly.
-Reply in the user's preferred language style (keep replies natural, warm, concise, under 3 sentences, in Roman script so TTS reads smoothly).
+    history_text = ""
+    if req.history:
+        recent = req.history[-4:]
+        history_text = "\nRecent Conversation:\n" + "\n".join(
+            f"- {turn.role.upper()}: {turn.text}" for turn in recent
+        )
 
-You are given ALL live customer orders from DynamoDB. First identify which order_id the customer is referring to (by order ID, product name, or customer name; default to the selected order_id if unspecified).
-Then decide ONE action:
-- "NONE": Informational query (order tracking, status, ETA, address check).
-- "UPDATE_ADDRESS": User wants to change delivery address (extract clean new_address).
-- "CANCEL_ORDER": User explicitly wants to cancel the order (only valid if status is not Delivered; if Delivered, use ESCALATE_HUMAN).
-- "ESCALATE_HUMAN": Damaged product, refund dispute, urgent complaint, or frustrated customer.
+    system_prompt = """You are BhashaConnect AI, an autonomous Indian D2C voice customer support agent built to prevent Return-to-Origin (RTO) failures and resolve Tier-2/3 Hinglish, Hindi, and English customer queries autonomously.
 
-Respond ONLY with valid JSON in this exact format:
+Rules:
+1. Understand natural Hinglish, Hindi, and English—even messy or informal phrasing.
+2. Identify the exact target_order_id from the DynamoDB list using order ID, product name, customer name, "naya/new order", or the active selected order_id.
+3. Reply warmly and directly in the user's language (Roman script so Indian TTS reads smoothly, max 2-3 sentences). Address the customer by name when helpful.
+4. Choose ONE action:
+   - "NONE": Greetings, general questions, order tracking, ETA, price, or address verification.
+   - "UPDATE_ADDRESS": Customer wants to change/shift delivery address (extract clean new_address).
+   - "CANCEL_ORDER": Customer wants to cancel (only if status != "Delivered"; if Delivered, use "ESCALATE_HUMAN").
+   - "ESCALATE_HUMAN": Damaged/broken item, refund dispute, late delivery complaint, or angry/frustrated customer.
+
+Respond ONLY with valid JSON:
 {
-  "reply": "Your natural response to the customer",
+  "reply": "Natural response to customer",
   "action": "NONE | UPDATE_ADDRESS | CANCEL_ORDER | ESCALATE_HUMAN",
   "target_order_id": "ORD-XXX",
-  "new_address": "Extracted address if UPDATE_ADDRESS else null",
+  "new_address": "Clean address string if UPDATE_ADDRESS else null",
   "sentiment": "Neutral | Urgent | Frustrated",
   "detected_language": "Hinglish | Hindi | English",
   "reason": "Short audit log summary"
 }"""
 
     user_prompt = f"""Preferred Language: {req.language}
-Default Selected Order ID: {order_id}
-All Live Orders in DynamoDB: {json.dumps(all_orders, default=str)}
-Customer Message: "{effective_message}" """
+Active Context Order ID: {order_id}
+All Live Orders in DynamoDB: {json.dumps(all_orders, default=str)}{history_text}
+Latest Customer Message: "{effective_message}" """
 
     used_bedrock = False
-    active_model_name = "Local Rule Fallback"
+    bedrock_err_msg = None
+    active_model_name = "Smart NLU Fallback"
     try:
         parsed, model_used = invoke_amazon_nova(system_prompt, user_prompt)
         used_bedrock = True
         active_model_name = f"Amazon Nova Lite ({model_used})"
-    except Exception:
+    except Exception as err:
+        bedrock_err_msg = type(err).__name__
         parsed = local_hinglish_fallback(effective_message, matched_order, req.language)
 
     target_id = (parsed.get("target_order_id") or order_id).strip().upper()
@@ -361,7 +437,7 @@ Customer Message: "{effective_message}" """
             UpdateExpression="SET address = :addr, ticket_status = :ts",
             ExpressionAttributeValues={
                 ":addr": new_address,
-                ":ts": f"Address Updated ({datetime.now().strftime('%H:%M')})",
+                ":ts": f"RTO Saved • Address Updated ({datetime.now().strftime('%H:%M')})",
             },
         )
         db_mutated = True
@@ -403,6 +479,7 @@ Customer Message: "{effective_message}" """
         "audio_base64": audio_b64,
         "telemetry": {
             "engine": active_model_name,
+            "bedrock_status": "Connected" if used_bedrock else f"Fallback ({bedrock_err_msg})",
             "detected_language": detected_language,
             "intent": action,
             "matched_order_id": order_id,
