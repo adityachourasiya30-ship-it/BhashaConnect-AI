@@ -1,469 +1,1232 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
-  Search, ShoppingCart, UserRound, Globe2, Package, ChevronDown, Menu, X,
-  Heart, Star, Truck, ShieldCheck, RotateCcw, Headphones, Mic, MicOff, Send,
-  Volume2, Sparkles, MapPin, CheckCircle2, AlertTriangle, Activity, Zap,
-  MessageCircle, ArrowRight, Plus, Minus, SlidersHorizontal, Tag, Clock3
+  Check,
+  Copy,
+  Database,
+  Keyboard,
+  Mic,
+  MicOff,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Volume2,
+  X,
 } from "lucide-react";
+import { OnboardingScreen } from "@/components/OnboardingScreen";
+import { VoiceWaveform } from "@/components/VoiceWaveform";
+import { WaybillCard } from "@/components/WaybillCard";
+import {
+  API_BASE,
+  DTMF_OPTIONS,
+  LANGUAGE_OPTIONS,
+  QUICK_CITIES,
+  STORAGE_KEY,
+  buildScenarios,
+  extractCityFromAddress,
+  formatTimeNow,
+  formatWhatsappDispatch,
+  getCityLandmark,
+  parseShortEngineName,
+  type LanguageMode,
+  type Message,
+  type Order,
+  type SavedProfile,
+  type Telemetry,
+} from "@/lib/dispatch";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ||
-  "https://e3ibtzvoyr5uycvv7fwuytkl2u0fcxtt.lambda-url.us-east-1.on.aws";
-
-interface Order {
-  order_id: string;
-  customer_name: string;
-  item: string;
-  status: string;
-  eta: string;
-  address: string;
-  amount: string;
-  ticket_status: string;
-}
-
-interface Telemetry {
-  engine: string;
-  bedrock_status?: string;
-  detected_language: string;
-  intent: string;
-  matched_order_id: string;
-  sentiment: string;
-  priority: string;
-  ticket_id?: string | null;
-  latency_ms: number;
-}
-
-interface Message {
-  role: "user" | "assistant";
-  text: string;
-  action?: string;
-  reason?: string;
-  dbMutated?: boolean;
-  telemetry?: Telemetry;
-  audioBase64?: string | null;
+interface SpeechRecognitionResultEvent {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
 }
 
 interface SpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
   onstart: (() => void) | null;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
 }
 
-type Product = {
-  id: string;
-  name: string;
-  category: string;
-  description: string;
-  price: number;
-  mrp: number;
-  rating: number;
-  reviews: string;
-  delivery: string;
-  image: string;
-  tag?: string;
-};
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 
-const PRODUCTS: Product[] = [
-  { id: "p1", name: "Wireless Earbuds Pro", category: "Electronics", description: "Noise cancellation · Long battery", price: 2999, mrp: 4999, rating: 4.5, reviews: "12.4k", delivery: "Delivery by Dec 28", image: "🎧", tag: "Bestseller" },
-  { id: "p2", name: "Smart Watch Ultra", category: "Electronics", description: "Fitness · AMOLED display", price: 3499, mrp: 5499, rating: 4.6, reviews: "8.7k", delivery: "Delivery by Dec 27", image: "⌚", tag: "Top rated" },
-  { id: "p3", name: "Power Bank 20000mAh", category: "Electronics", description: "Fast charging · Type-C", price: 999, mrp: 1999, rating: 4.4, reviews: "22.1k", delivery: "Delivery by Dec 27", image: "🔋", tag: "Great value" },
-  { id: "p4", name: "Everyday Sports Shoes", category: "Fashion", description: "Lightweight · Everyday comfort", price: 1799, mrp: 3299, rating: 4.5, reviews: "17.6k", delivery: "Delivery by Dec 28", image: "👟", tag: "Popular" },
-  { id: "p5", name: "Minimal Desk Lamp", category: "Home & Living", description: "Warm light · Adjustable neck", price: 849, mrp: 1299, rating: 4.3, reviews: "3.2k", delivery: "Delivery by Dec 29", image: "💡" },
-  { id: "p6", name: "Daily Care Gift Set", category: "Beauty", description: "Everyday essentials · 4-piece set", price: 699, mrp: 999, rating: 4.2, reviews: "5.1k", delivery: "Delivery by Dec 29", image: "🧴" },
-  { id: "p7", name: "Classic Travel Backpack", category: "Fashion", description: "Lightweight · Laptop sleeve", price: 1299, mrp: 2199, rating: 4.4, reviews: "6.8k", delivery: "Delivery by Dec 28", image: "🎒" },
-  { id: "p8", name: "Insulated Steel Bottle", category: "Home & Living", description: "Keeps drinks cool · 750ml", price: 499, mrp: 899, rating: 4.3, reviews: "9.4k", delivery: "Delivery by Dec 27", image: "🧊" },
-];
+interface WindowWithSpeech extends Window {
+  SpeechRecognition?: SpeechRecognitionCtor;
+  webkitSpeechRecognition?: SpeechRecognitionCtor;
+  webkitAudioContext?: typeof AudioContext;
+}
 
-const CATEGORIES = ["All", "Electronics", "Fashion", "Home & Living", "Beauty"];
-const SAMPLE_PROMPTS = [
-  { label: "Track my order", text: "Mera order kahan tak pahuncha hai?" },
-  { label: "Return / refund", text: "Mujhe apne order ke liye return ya refund raise karna hai." },
-  { label: "Delivery issue", text: "Courier ne delivery attempt mark kiya lekin mujhe call nahi aaya." },
-  { label: "Update address", text: "Mujhe apne order ka delivery address update karna hai." },
-];
+interface OrdersResponse {
+  orders?: Order[];
+  order?: Order;
+  detail?: string;
+}
 
-const money = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+interface ResolveResponse {
+  reply: string;
+  action: string;
+  reason?: string;
+  db_mutated?: boolean;
+  telemetry?: Telemetry;
+  audio_base64?: string | null;
+  detail?: string;
+}
 
-export default function BhashaConnectStorefront() {
+interface ToastState {
+  message: string;
+  tone: "info" | "success" | "error";
+}
+
+// Tiny external store around localStorage so SSR/hydration stays clean with zero lint warnings.
+const profileListeners = new Set<() => void>();
+
+function subscribeProfile(listener: () => void): () => void {
+  profileListeners.add(listener);
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY) listener();
+  };
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    profileListeners.delete(listener);
+    window.removeEventListener("storage", handleStorage);
+  };
+}
+
+function getProfileSnapshot(): string | null {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function getServerProfileSnapshot(): undefined {
+  return undefined;
+}
+
+function writeStoredProfile(profile: SavedProfile | null): void {
+  try {
+    if (profile) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
+    } else {
+      window.localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors in private contexts.
+  }
+  profileListeners.forEach((listener) => listener());
+}
+
+function parseStoredProfile(raw: string | null | undefined): SavedProfile | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SavedProfile>;
+    if (
+      typeof parsed.name === "string" &&
+      parsed.name.trim().length > 0 &&
+      typeof parsed.city === "string" &&
+      parsed.city.trim().length > 0
+    ) {
+      return { name: parsed.name.trim(), city: parsed.city.trim() };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function BhashaConnectConsole() {
+  const rawProfile = useSyncExternalStore(
+    subscribeProfile,
+    getProfileSnapshot,
+    getServerProfileSnapshot
+  );
+  const profile = useMemo(() => parseStoredProfile(rawProfile), [rawProfile]);
+
   const [orders, setOrders] = useState<Order[]>([]);
-  const [selectedOrderId, setSelectedOrderId] = useState("");
-  const [language, setLanguage] = useState("Hinglish");
-  const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("All");
-  const [sort, setSort] = useState("featured");
-  const [cart, setCart] = useState<Record<string, number>>({});
-  const [wishlist, setWishlist] = useState<string[]>([]);
-  const [cartOpen, setCartOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [supportOpen, setSupportOpen] = useState(false);
-  const [trackingOpen, setTrackingOpen] = useState(false);
-  const [trackingId, setTrackingId] = useState("");
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<Message[]>([{
-    role: "assistant",
-    text: "Namaste! Main BhashaConnect AI hoon. Aap order track kar sakte hain, delivery issue report kar sakte hain, ya product ke baare mein pooch sakte hain."
-  }]);
-  const [loading, setLoading] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [resolvedCount, setResolvedCount] = useState(0);
-  const [latestTelemetry, setLatestTelemetry] = useState<Telemetry | null>(null);
-  const [mobileMenu, setMobileMenu] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string>("ORD-102");
+  const [language, setLanguage] = useState<LanguageMode>("Hinglish");
+  const [input, setInput] = useState<string>("");
+  const [loading, setLoading] = useState<boolean>(false);
+  const [onboardingBusy, setOnboardingBusy] = useState<boolean>(false);
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
+  const [listening, setListening] = useState<boolean>(false);
+  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
+  const [showKeypad, setShowKeypad] = useState<boolean>(false);
+  const [showNewWaybill, setShowNewWaybill] = useState<boolean>(false);
+  const [showProfileEditor, setShowProfileEditor] = useState<boolean>(false);
+  const [editName, setEditName] = useState<string>("");
+  const [editCity, setEditCity] = useState<string>("");
+  const [copied, setCopied] = useState<boolean>(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [newOrderForm, setNewOrderForm] = useState({
+    customer_name: "",
+    item: "",
+    address: "",
+    amount: "₹2,499",
+    status: "Out for Delivery",
+    eta: "Tomorrow by 6:00 PM",
+  });
+  const [messages, setMessages] = useState<Message[]>([]);
 
-  const fetchOrders = useCallback(async () => {
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const autoSelectedForProfileRef = useRef<string | null>(null);
+  const greetedProfileRef = useRef<string | null>(null);
+
+  const showToast = useCallback((message: string, tone: ToastState["tone"] = "info") => {
+    setToast({ message, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 3200);
+  }, []);
+
+  const fetchOrders = useCallback(async (): Promise<Order[]> => {
     try {
-      const res = await fetch(`${API_BASE}/orders`);
-      if (!res.ok) throw new Error("Orders could not be loaded");
-      const data = await res.json();
+      const response = await fetch(`${API_BASE}/orders`);
+      const data = (await response.json()) as OrdersResponse;
       if (Array.isArray(data.orders)) {
         setOrders(data.orders);
-        setSelectedOrderId((current) =>
-          current && data.orders.some((o: Order) => o.order_id === current)
-            ? current
-            : data.orders[0]?.order_id || ""
-        );
+        return data.orders;
       }
+      return [];
     } catch (error) {
       console.error("Failed to fetch orders:", error);
+      return [];
     }
   }, []);
 
-  useEffect(() => { fetchOrders(); }, [fetchOrders]);
-  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, loading]);
+  // Load initial orders once when a saved profile exists; auto-select user's order ONCE.
+  useEffect(() => {
+    if (!profile) return;
+    let cancelled = false;
+    const profileKey = `${profile.name.toLowerCase()}::${profile.city.toLowerCase()}`;
 
-  const activeOrder = orders.find((o) => o.order_id === selectedOrderId);
-  const cartCount = Object.values(cart).reduce((sum, qty) => sum + qty, 0);
-  const cartTotal = PRODUCTS.reduce((sum, p) => sum + p.price * (cart[p.id] || 0), 0);
+    const hydrateWorkspace = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/orders`);
+        const data = (await response.json()) as OrdersResponse;
+        if (cancelled) return;
+        const list = Array.isArray(data.orders) ? data.orders : [];
+        setOrders(list);
 
-  const visibleProducts = useMemo(() => {
-    let list = PRODUCTS.filter((p) =>
-      (category === "All" || p.category === category) &&
-      `${p.name} ${p.category} ${p.description}`.toLowerCase().includes(search.toLowerCase())
-    );
-    if (sort === "price-low") list = [...list].sort((a, b) => a.price - b.price);
-    if (sort === "price-high") list = [...list].sort((a, b) => b.price - a.price);
-    if (sort === "rating") list = [...list].sort((a, b) => b.rating - a.rating);
-    return list;
-  }, [category, search, sort]);
+        if (autoSelectedForProfileRef.current !== profileKey && list.length > 0) {
+          const matching = [...list]
+            .reverse()
+            .find(
+              (order) =>
+                order.customer_name.trim().toLowerCase() ===
+                profile.name.trim().toLowerCase()
+            );
+          const chosen = matching ?? list[list.length - 1];
+          setSelectedOrderId(chosen.order_id);
+          autoSelectedForProfileRef.current = profileKey;
 
-  const addToCart = (id: string) => setCart((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
-  const changeQty = (id: string, delta: number) =>
-    setCart((prev) => {
-      const next = { ...prev, [id]: Math.max(0, (prev[id] || 0) + delta) };
-      if (!next[id]) delete next[id];
-      return next;
-    });
-  const toggleWishlist = (id: string) =>
-    setWishlist((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+          if (greetedProfileRef.current !== profileKey) {
+            greetedProfileRef.current = profileKey;
+            setMessages((current) =>
+              current.length > 0
+                ? current
+                : [
+                    {
+                      id: makeId("msg"),
+                      role: "assistant",
+                      timestamp: formatTimeNow(),
+                      orderId: chosen.order_id,
+                      text: `Namaste ${profile.name}! ${profile.city} dispatch desk active hai. Waybill ${chosen.order_id} (${chosen.item}) load ho chuka hai—landmark update, NDR dispute, ya status poochiye.`,
+                    },
+                  ]
+            );
+          }
+        }
+      } catch (error) {
+        console.error("Initial orders fetch failed:", error);
+      }
+    };
 
-  const playAudio = (base64Audio: string | null | undefined, fallbackText: string) => {
-    if (base64Audio) {
-      const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
-      audio.play().catch(() => {});
-    } else if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(fallbackText);
-      utterance.lang = language === "English" ? "en-IN" : "hi-IN";
-      window.speechSynthesis.speak(utterance);
-    }
-  };
+    void hydrateWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, [profile]);
 
-  const sendMessage = async (customText?: string, orderId?: string) => {
-    const query = (customText ?? input).trim();
-    if (!query || loading) return;
-    const targetOrder = orderId || selectedOrderId || orders[0]?.order_id || "";
-    const history = messages.slice(-4).map((m) => ({ role: m.role, text: m.text }));
-    setMessages((prev) => [...prev, { role: "user", text: query }]);
-    setInput("");
-    setLoading(true);
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (audioRef.current) audioRef.current.pause();
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  const activeOrder = useMemo(
+    () => orders.find((order) => order.order_id === selectedOrderId) ?? orders[0],
+    [orders, selectedOrderId]
+  );
+
+  const activeCity = useMemo(() => {
+    if (!profile) return "Indore";
+    if (!activeOrder) return profile.city;
+    return extractCityFromAddress(activeOrder.address, profile.city);
+  }, [activeOrder, profile]);
+
+  const scenarios = useMemo(
+    () => buildScenarios(profile?.city ?? activeCity),
+    [profile?.city, activeCity]
+  );
+
+  const whatsappPreview = useMemo(
+    () => formatWhatsappDispatch(activeOrder),
+    [activeOrder]
+  );
+
+  const playDtmfTone = useCallback((digit: string) => {
+    if (typeof window === "undefined") return;
     try {
-      const res = await fetch(`${API_BASE}/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: query,
-          order_id: targetOrder,
-          language,
-          dtmf_digit: null,
-          history,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Resolution failed");
-      if (data.telemetry?.matched_order_id) setSelectedOrderId(data.telemetry.matched_order_id);
-      setResolvedCount((n) => n + 1);
-      setLatestTelemetry(data.telemetry || null);
-      setMessages((prev) => [...prev, {
-        role: "assistant",
-        text: data.reply,
-        action: data.action,
-        reason: data.reason,
-        dbMutated: data.db_mutated,
-        telemetry: data.telemetry,
-        audioBase64: data.audio_base64,
-      }]);
-      playAudio(data.audio_base64, data.reply);
-      await fetchOrders();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Resolution failed";
-      setMessages((prev) => [...prev, {
-        role: "assistant",
-        text: `Sorry, request complete nahi ho payi: ${message}. Please thodi der baad try karein.`
-      }]);
-    } finally {
-      setLoading(false);
+      const win = window as WindowWithSpeech;
+      const Ctor = window.AudioContext ?? win.webkitAudioContext;
+      if (!Ctor) return;
+      const context = new Ctor();
+      const match = DTMF_OPTIONS.find((item) => item.digit === digit);
+      const [first, second] = match?.pair ?? [770, 1336];
+      const oscA = context.createOscillator();
+      const oscB = context.createOscillator();
+      const gain = context.createGain();
+      oscA.frequency.value = first;
+      oscB.frequency.value = second;
+      gain.gain.value = 0.065;
+      oscA.connect(gain);
+      oscB.connect(gain);
+      gain.connect(context.destination);
+      oscA.start();
+      oscB.start();
+      window.setTimeout(() => {
+        oscA.stop();
+        oscB.stop();
+        void context.close();
+      }, 155);
+    } catch {
+      // Browser blocked Web Audio; ignore gracefully.
     }
-  };
+  }, []);
 
-  const toggleMic = () => {
+  const playAudio = useCallback(
+    (
+      messageId: string,
+      base64Audio: string | null | undefined,
+      fallbackText: string
+    ) => {
+      if (typeof window === "undefined") return;
+
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+
+      if (base64Audio) {
+        const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
+        audioRef.current = audio;
+        setPlayingMessageId(messageId);
+        audio.onended = () => {
+          setPlayingMessageId((current) => (current === messageId ? null : current));
+        };
+        audio.onerror = () => {
+          setPlayingMessageId((current) => (current === messageId ? null : current));
+        };
+        void audio.play().catch(() => {
+          setPlayingMessageId((current) => (current === messageId ? null : current));
+        });
+        return;
+      }
+
+      if ("speechSynthesis" in window) {
+        const utterance = new SpeechSynthesisUtterance(fallbackText);
+        utterance.lang = language === "English" ? "en-IN" : "hi-IN";
+        utterance.onend = () => {
+          setPlayingMessageId((current) => (current === messageId ? null : current));
+        };
+        utterance.onerror = () => {
+          setPlayingMessageId((current) => (current === messageId ? null : current));
+        };
+        setPlayingMessageId(messageId);
+        window.speechSynthesis.speak(utterance);
+      }
+    },
+    [language]
+  );
+
+  const sendMessage = useCallback(
+    async (customText?: string, customOrderId?: string, dtmfDigit?: string) => {
+      const query = (customText ?? input).trim();
+      const targetOrder = customOrderId ?? activeOrder?.order_id ?? selectedOrderId;
+      if (!query || loading) return;
+
+      if (dtmfDigit) playDtmfTone(dtmfDigit);
+
+      const historyPayload = messages.slice(-4).map((turn) => ({
+        role: turn.role,
+        text: turn.text,
+      }));
+
+      const userTurn: Message = {
+        id: makeId("usr"),
+        role: "user",
+        text: query,
+        timestamp: formatTimeNow(),
+        orderId: targetOrder,
+        dtmfDigit,
+      };
+
+      setMessages((current) => [...current, userTurn]);
+      setInput("");
+      setLoading(true);
+
+      try {
+        const response = await fetch(`${API_BASE}/resolve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: query,
+            order_id: targetOrder,
+            language,
+            dtmf_digit: dtmfDigit ?? null,
+            history: historyPayload,
+          }),
+        });
+        const data = (await response.json()) as ResolveResponse;
+        if (!response.ok) {
+          throw new Error(data.detail || "Resolution failed");
+        }
+
+        if (data.telemetry?.matched_order_id) {
+          setSelectedOrderId(data.telemetry.matched_order_id);
+        }
+
+        const assistantId = makeId("ast");
+        const assistantTurn: Message = {
+          id: assistantId,
+          role: "assistant",
+          text: data.reply,
+          timestamp: formatTimeNow(),
+          orderId: data.telemetry?.matched_order_id ?? targetOrder,
+          action: data.action,
+          reason: data.reason,
+          dbMutated: data.db_mutated,
+          telemetry: data.telemetry,
+          audioBase64: data.audio_base64,
+        };
+
+        setMessages((current) => [...current, assistantTurn]);
+        playAudio(assistantId, data.audio_base64, data.reply);
+        await fetchOrders();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Resolution request failed";
+        setMessages((current) => [
+          ...current,
+          {
+            id: makeId("err"),
+            role: "assistant",
+            timestamp: formatTimeNow(),
+            orderId: targetOrder,
+            text: `Connection issue: ${message}. Manifest se Reset Demo chala kar retry karein.`,
+          },
+        ]);
+        showToast(message, "error");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      input,
+      activeOrder?.order_id,
+      selectedOrderId,
+      loading,
+      messages,
+      language,
+      playDtmfTone,
+      playAudio,
+      fetchOrders,
+      showToast,
+    ]
+  );
+
+  const toggleMic = useCallback(() => {
     if (listening) {
       recognitionRef.current?.stop();
       setListening(false);
       return;
     }
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionInstance;
-      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
-    };
-    const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    const win = window as WindowWithSpeech;
+    const SpeechRecognition = win.SpeechRecognition ?? win.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert("Voice input requires Chrome or Edge.");
+      showToast("Voice input requires Chrome or Edge.", "error");
       return;
     }
+
     const recognition = new SpeechRecognition();
     recognition.lang = language === "English" ? "en-IN" : "hi-IN";
     recognition.interimResults = false;
     recognition.onstart = () => setListening(true);
     recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      setInput(transcript);
-      sendMessage(transcript);
+      const firstResult = event.results[0];
+      const transcript = firstResult?.[0]?.transcript?.trim() ?? "";
+      if (transcript) {
+        setInput(transcript);
+        void sendMessage(transcript);
+      }
     };
-    recognition.onerror = () => setListening(false);
+    recognition.onerror = () => {
+      setListening(false);
+      showToast("Could not capture audio. Check mic permission.", "error");
+    };
     recognition.onend = () => setListening(false);
     recognitionRef.current = recognition;
     recognition.start();
-  };
+  }, [listening, language, sendMessage, showToast]);
 
-  const trackOrder = () => {
-    const found = orders.find((o) => o.order_id.toLowerCase() === trackingId.trim().toLowerCase());
-    if (found) {
-      setSelectedOrderId(found.order_id);
-      setTrackingOpen(false);
-      setSupportOpen(true);
-      sendMessage(`Please track my order ${found.order_id}`, found.order_id);
-    } else {
-      setSelectedOrderId("");
-      setSupportOpen(true);
-      sendMessage(`Please check order ${trackingId.trim()} and help me track it.`);
-      setTrackingOpen(false);
+  const provisionPersonalizedOrder = useCallback(
+    async (nextProfile: SavedProfile) => {
+      const response = await fetch(`${API_BASE}/orders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_name: nextProfile.name,
+          address: `Main Market Square, ${nextProfile.city}`,
+          item: "boAt Nirvana ANC Earbuds",
+          amount: "₹2,299",
+          status: "Out for Delivery",
+          eta: "Tomorrow by 6:00 PM",
+        }),
+      });
+      const data = (await response.json()) as OrdersResponse;
+      if (!response.ok) {
+        throw new Error(data.detail || "Failed to create personalized waybill");
+      }
+      const created = data.order;
+      const profileKey = `${nextProfile.name.toLowerCase()}::${nextProfile.city.toLowerCase()}`;
+      autoSelectedForProfileRef.current = profileKey;
+      greetedProfileRef.current = profileKey;
+      writeStoredProfile(nextProfile);
+
+      if (created?.order_id) {
+        setSelectedOrderId(created.order_id);
+        setMessages([
+          {
+            id: makeId("greet"),
+            role: "assistant",
+            timestamp: formatTimeNow(),
+            orderId: created.order_id,
+            text: `Namaste ${nextProfile.name}! ${nextProfile.city} se welcome. Aapka boAt Nirvana ANC Earbuds order ${created.order_id} abhi Out for Delivery hai (Main Market Square, ${nextProfile.city}, ETA: Tomorrow by 6:00 PM). Landmark update karna ho ya status check karna ho, seedhe boliye.`,
+          },
+        ]);
+      }
+
+      await fetchOrders();
+      return created;
+    },
+    [fetchOrders]
+  );
+
+  const handleOnboardingSubmit = async (nextProfile: SavedProfile) => {
+    setOnboardingBusy(true);
+    setOnboardingError(null);
+    try {
+      await provisionPersonalizedOrder(nextProfile);
+      showToast(`Waybill created for ${nextProfile.name} (${nextProfile.city})`, "success");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not create your active order";
+      // Still let the user into the console with their saved profile if backend is temporarily slow.
+      writeStoredProfile(nextProfile);
+      setOnboardingError(message);
+      showToast(`Entered desk (${message})`, "error");
+    } finally {
+      setOnboardingBusy(false);
     }
   };
 
-  const scrollToProducts = () => document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+  const openProfileEditor = () => {
+    if (!showProfileEditor && profile) {
+      setEditName(profile.name);
+      setEditCity(profile.city);
+    }
+    setShowProfileEditor((open) => !open);
+  };
+
+  const handleSaveEditedProfile = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = editName.trim();
+    const city = editCity.trim();
+    if (!name || !city) return;
+
+    setLoading(true);
+    try {
+      await provisionPersonalizedOrder({ name, city });
+      setShowProfileEditor(false);
+      showToast(`Updated profile to ${name} · ${city}`, "success");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to update profile";
+      showToast(message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetProfile = () => {
+    autoSelectedForProfileRef.current = null;
+    greetedProfileRef.current = null;
+    writeStoredProfile(null);
+    setShowProfileEditor(false);
+    setMessages([]);
+    setOrders([]);
+  };
+
+  const handleSeed = async () => {
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/seed`, { method: "POST" });
+      if (!response.ok) throw new Error("Failed to reset demo orders");
+      const list = await fetchOrders();
+      const target = list.find((item) => item.order_id === "ORD-102") ?? list[0];
+      if (target) setSelectedOrderId(target.order_id);
+      showToast("Demo manifest reset in DynamoDB", "success");
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not reset demo",
+        "error"
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCreateWaybill = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (
+      !newOrderForm.customer_name.trim() ||
+      !newOrderForm.item.trim() ||
+      !newOrderForm.address.trim()
+    ) {
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/orders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newOrderForm),
+      });
+      const data = (await response.json()) as OrdersResponse;
+      if (!response.ok) throw new Error(data.detail || "Failed to create waybill");
+      await fetchOrders();
+      if (data.order?.order_id) {
+        setSelectedOrderId(data.order.order_id);
+        setMessages((current) => [
+          ...current,
+          {
+            id: makeId("wb"),
+            role: "assistant",
+            timestamp: formatTimeNow(),
+            orderId: data.order?.order_id,
+            text: `New waybill ${data.order?.order_id} DynamoDB mein save ho gaya: ${data.order?.customer_name} · ${data.order?.item} (${data.order?.amount}).`,
+          },
+        ]);
+        showToast(`Created waybill ${data.order.order_id}`, "success");
+      }
+      setNewOrderForm({
+        customer_name: "",
+        item: "",
+        address: "",
+        amount: "₹2,499",
+        status: "Out for Delivery",
+        eta: "Tomorrow by 6:00 PM",
+      });
+      setShowNewWaybill(false);
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not save waybill",
+        "error"
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyLandmark = (order: Order) => {
+    const city = extractCityFromAddress(order.address, profile?.city ?? "Indore");
+    const landmark = getCityLandmark(city);
+    void sendMessage(
+      `Order ${order.order_id} ka delivery address update karke ${landmark} kar do.`,
+      order.order_id
+    );
+  };
+
+  const handleCopyWhatsapp = () => {
+    if (!activeOrder) return;
+    void navigator.clipboard.writeText(whatsappPreview).then(() => {
+      setCopied(true);
+      showToast("WhatsApp dispatch copied", "success");
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  };
+
+  // Avoid flashing onboarding before client localStorage snapshot resolves.
+  if (profile === undefined) {
+    return (
+      <main className="boot-screen" aria-label="Loading dispatch desk">
+        BhashaConnect · Loading Desk
+      </main>
+    );
+  }
+
+  if (profile === null) {
+    return (
+      <OnboardingScreen
+        saving={onboardingBusy}
+        error={onboardingError}
+        onSubmit={handleOnboardingSubmit}
+      />
+    );
+  }
 
   return (
-    <main className="min-h-screen bg-[#140E0A] text-[#F5EBE0] selection:bg-[#C86D3B]/30">
-      {/* Utility/header */}
-      <div className="bg-[#100A07] border-b border-[#3D2B20]">
-        <div className="mx-auto max-w-[1440px] px-4 lg:px-7 py-3 flex flex-wrap items-center gap-4">
-          <a href="#" className="flex items-center gap-3 min-w-[210px]">
-            <div className="h-11 w-11 rounded-xl bg-[#C86D3B] text-[#170D08] grid place-items-center font-black text-xl">B</div>
-            <div>
-              <div className="font-extrabold text-xl tracking-tight">BhashaConnect <span className="text-[#DE7E49]">AI</span></div>
-              <div className="text-[11px] text-[#C4B09D]">Shop in your language</div>
-            </div>
-          </a>
-
-          <div className="flex-1 min-w-[230px] flex">
-            <input value={search} onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && scrollToProducts()}
-              placeholder="Search products, brands and more..."
-              className="w-full bg-[#1F1611] border border-[#5C3D2E] rounded-l-xl px-4 py-3 text-sm outline-none focus:border-[#C86D3B] placeholder:text-[#8F7D6D]" />
-            <button onClick={scrollToProducts} className="bg-[#C86D3B] hover:bg-[#DE7E49] px-5 rounded-r-xl text-[#1A0E08]"><Search size={19}/></button>
-          </div>
-
-          <div className="flex items-center gap-2 ml-auto">
-            <select value={language} onChange={(e) => setLanguage(e.target.value)}
-              className="bg-[#1F1611] border border-[#3D2B20] rounded-lg px-3 py-2.5 text-xs outline-none">
-              <option>Hinglish</option><option>Hindi</option><option>English</option>
-            </select>
-            <div className="relative">
-              <button onClick={() => setAccountOpen(!accountOpen)} className="flex items-center gap-2 p-2 rounded-lg hover:bg-[#1F1611] text-sm"><UserRound size={18}/><span className="hidden sm:inline">Account</span><ChevronDown size={14}/></button>
-              {accountOpen && <div className="absolute right-0 top-12 z-30 w-52 rounded-xl border border-[#5C3D2E] bg-[#1F1611] p-2 shadow-2xl">
-                <button onClick={() => { setTrackingOpen(true); setAccountOpen(false); }} className="w-full text-left p-2 rounded-lg hover:bg-[#302017] text-sm">Your orders</button>
-                <button onClick={() => { setSupportOpen(true); setAccountOpen(false); }} className="w-full text-left p-2 rounded-lg hover:bg-[#302017] text-sm">AI customer support</button>
-                <p className="px-2 pt-2 text-[10px] text-[#9F8A78]">Demo storefront · Account sign-in not connected</p>
-              </div>}
-            </div>
-            <button onClick={() => setCartOpen(true)} className="relative flex items-center gap-2 p-2 rounded-lg hover:bg-[#1F1611] text-sm">
-              <ShoppingCart size={20}/><span className="hidden sm:inline">Cart</span>
-              {cartCount > 0 && <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-[#C86D3B] text-[#170D08] text-[10px] font-bold grid place-items-center">{cartCount}</span>}
-            </button>
+    <main className="console-shell">
+      <header className="topbar">
+        <div className="topbar-brand">
+          <div className="topbar-monogram" aria-hidden="true">BC</div>
+          <div className="topbar-titles">
+            <strong>BhashaConnect</strong>
+            <span>Voice Dispatch Desk</span>
           </div>
         </div>
-      </div>
 
-      {/* Category navigation */}
-      <nav className="border-b border-[#3D2B20] bg-[#1A110C]">
-        <div className="mx-auto max-w-[1440px] px-4 lg:px-7 flex items-center gap-1 overflow-x-auto">
-          <button onClick={() => setMobileMenu(!mobileMenu)} className="lg:hidden p-3"><Menu size={18}/></button>
-          <button onClick={() => { setCategory("All"); scrollToProducts(); }} className="whitespace-nowrap px-4 py-3 text-sm font-semibold bg-[#3B2417] text-[#F5EBE0] rounded-t-lg">All Categories <ChevronDown className="inline ml-1" size={14}/></button>
-          {CATEGORIES.slice(1).map((c) => <button key={c} onClick={() => { setCategory(c); scrollToProducts(); }} className={`whitespace-nowrap px-4 py-3 text-sm transition hover:text-[#DE7E49] ${category === c ? "text-[#DE7E49]" : "text-[#D1BFAE]"}`}>{c}</button>)}
-          <button onClick={() => setTrackingOpen(true)} className="ml-auto whitespace-nowrap flex items-center gap-2 px-4 py-2 my-1 rounded-lg border border-[#8B4A27] text-[#F0B18A] hover:bg-[#3B2417] text-sm"><Package size={16}/> Track Your Order <ArrowRight size={14}/></button>
+        <div className="topbar-status" aria-live="polite">
+          <span className={`status-dot ${loading ? "busy" : ""}`} />
+          <strong>{loading ? "RESOLVING" : "AWS LIVE"}</strong>
+          <span className="divider" aria-hidden="true" />
+          <span>us-east-1 · DynamoDB</span>
         </div>
-        {mobileMenu && <div className="lg:hidden px-4 pb-3 flex flex-wrap gap-2">{CATEGORIES.map((c) => <button key={c} onClick={() => { setCategory(c); setMobileMenu(false); }} className="px-3 py-2 rounded-lg bg-[#2A1B12] text-xs">{c}</button>)}</div>}
-      </nav>
 
-      <div className="mx-auto max-w-[1440px] px-4 lg:px-7 py-5 space-y-6">
-        {/* Hero */}
-        <section className="relative overflow-hidden rounded-2xl border border-[#6A3A20] bg-[radial-gradient(ellipse_at_72%_45%,#8D431F_0%,#3C1D10_42%,#1B100A_78%)] min-h-[265px]">
-          <div className="absolute inset-0 opacity-20" style={{ backgroundImage: "linear-gradient(110deg, transparent 40%, #DE7E49 40.2%, transparent 40.6%), repeating-linear-gradient(90deg, transparent 0 60px, #9B542D 61px, transparent 62px)" }}/>
-          <div className="relative z-10 grid md:grid-cols-[1.1fr_.9fr] items-center min-h-[265px]">
-            <div className="p-7 md:p-10">
-              <p className="text-xs font-bold tracking-[.2em] uppercase text-[#F0A16D]">Smart shopping. Smarter AI.</p>
-              <h1 className="mt-3 text-4xl md:text-5xl font-black leading-[1.05] max-w-xl">Discover more.<br/>Shop better.</h1>
-              <p className="mt-4 text-sm md:text-base text-[#E2C8B2] max-w-md">Find everyday favourites and get shopping support in the language you’re comfortable with.</p>
-              <button onClick={scrollToProducts} className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[#C86D3B] hover:bg-[#DE7E49] px-5 py-3 font-bold text-sm text-[#1B100A]">Explore products <ArrowRight size={17}/></button>
+        <div className="profile-area">
+          <button
+            type="button"
+            className="profile-pill"
+            onClick={openProfileEditor}
+            aria-expanded={showProfileEditor}
+          >
+            <span>{profile.name}</span>
+            <span className="profile-pill-city">· {profile.city}</span>
+            <span className="profile-pill-action">Edit</span>
+          </button>
+
+          {showProfileEditor && (
+            <form className="profile-popover" onSubmit={handleSaveEditedProfile}>
+              <div className="profile-popover-head">
+                <span>Dispatcher Profile</span>
+                <button
+                  type="button"
+                  className="icon-btn-bare"
+                  onClick={() => setShowProfileEditor(false)}
+                  aria-label="Close profile editor"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <label className="popover-field">
+                Name
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  required
+                />
+              </label>
+
+              <label className="popover-field">
+                City / Location
+                <input
+                  type="text"
+                  value={editCity}
+                  onChange={(event) => setEditCity(event.target.value)}
+                  required
+                />
+              </label>
+
+              <div className="popover-pills">
+                {QUICK_CITIES.map((city) => (
+                  <button
+                    key={city}
+                    type="button"
+                    className={editCity.trim().toLowerCase() === city.toLowerCase() ? "active" : ""}
+                    onClick={() => setEditCity(city)}
+                  >
+                    {city}
+                  </button>
+                ))}
+              </div>
+
+              <div className="popover-actions">
+                <button type="submit" className="popover-save" disabled={loading}>
+                  {loading ? "Saving..." : "Update & Provision"}
+                </button>
+                <button
+                  type="button"
+                  className="popover-reset"
+                  onClick={handleResetProfile}
+                  title="Clear saved profile"
+                >
+                  <RotateCcw size={12} />
+                  Reset
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </header>
+
+      <section className="workspace">
+        {/* ───────── Left Pane: Live Voice & Hinglish Dispatch Console ───────── */}
+        <div className="voice-pane">
+          <div className="caller-strip">
+            <div className="caller-cell waybill">
+              <span className="meta-label">Waybill</span>
+              <strong>{activeOrder?.order_id ?? selectedOrderId}</strong>
             </div>
-            <div className="hidden md:flex items-center justify-center gap-4 pr-8">
-              <div className="text-7xl drop-shadow-2xl">🎧</div><div className="text-8xl drop-shadow-2xl">⌚</div><div className="text-7xl drop-shadow-2xl">📱</div>
+            <div className="caller-cell">
+              <span className="meta-label">Customer</span>
+              <strong>{activeOrder?.customer_name ?? profile.name}</strong>
+            </div>
+            <div className="caller-cell city-cell">
+              <span className="meta-label">Location</span>
+              <strong>{activeCity}</strong>
+            </div>
+            <div className="lang-switch">
+              <div className="lang-track" role="tablist" aria-label="Language mode">
+                {LANGUAGE_OPTIONS.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    role="tab"
+                    aria-selected={language === option}
+                    className={`lang-btn ${language === option ? "active" : ""}`}
+                    onClick={() => setLanguage(option)}
+                  >
+                    {option}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        </section>
 
-        {/* Category chips */}
-        <section className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-          {[
-            ["⚡","Top Deals","All"],["🎧","Electronics","Electronics"],["👟","Fashion","Fashion"],["🛋️","Home & Living","Home & Living"],["✨","Beauty","Beauty"]
-          ].map(([emoji, label, value]) => <button key={label} onClick={() => { setCategory(value); scrollToProducts(); }} className={`flex items-center gap-3 p-3 rounded-xl border transition ${category === value ? "border-[#C86D3B] bg-[#3A2115]" : "border-[#3D2B20] bg-[#1F1611] hover:border-[#8B5639]"}`}>
-            <span className="h-10 w-10 rounded-full bg-[#342015] grid place-items-center text-xl">{emoji}</span><span className="text-sm font-semibold">{label}</span>
-          </button>)}
-        </section>
+          <VoiceWaveform
+            listening={listening}
+            isPlaying={playingMessageId !== null}
+            loading={loading}
+            language={language}
+            activeOrderId={activeOrder?.order_id ?? selectedOrderId}
+            onToggleMic={toggleMic}
+          />
 
-        {/* Products + AI helper */}
-        <section id="products" className="grid lg:grid-cols-[1fr_330px] gap-5 items-start scroll-mt-5">
-          <div>
-            <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
-              <div><p className="text-[11px] uppercase tracking-[.18em] text-[#C88A61]">Curated for you</p><h2 className="text-2xl font-extrabold mt-1">Top picks for you</h2><p className="text-xs text-[#A99583] mt-1">{visibleProducts.length} demo products · Browse the sample catalogue</p></div>
-              <div className="flex items-center gap-2 text-xs text-[#C4B09D]"><SlidersHorizontal size={15}/><select value={sort} onChange={(e) => setSort(e.target.value)} className="bg-[#1F1611] border border-[#3D2B20] rounded-lg px-3 py-2 outline-none"><option value="featured">Featured</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Customer rating</option></select></div>
-            </div>
-            <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
-              {visibleProducts.map((p) => {
-                const discount = Math.round((1 - p.price / p.mrp) * 100);
-                return <article key={p.id} className="group rounded-xl border border-[#4A3021] bg-[#1F1611] overflow-hidden hover:border-[#B66A40] hover:-translate-y-0.5 transition">
-                  <div className="relative h-40 bg-[radial-gradient(circle_at_50%_45%,#56321F,#24170F_70%)] flex items-center justify-center">
-                    <span className="text-7xl drop-shadow-xl group-hover:scale-110 transition-transform">{p.image}</span>
-                    <span className="absolute top-3 left-3 rounded-md bg-[#2E5A44] text-[#E5F3E9] text-[10px] font-bold px-2 py-1">-{discount}%</span>
-                    {p.tag && <span className="absolute bottom-3 left-3 text-[10px] text-[#F4C19F] bg-[#6A3922]/80 rounded px-2 py-1">{p.tag}</span>}
-                    <button onClick={() => toggleWishlist(p.id)} aria-label="Toggle wishlist" className="absolute top-3 right-3 p-2 rounded-full bg-[#140E0A]/75 hover:bg-[#4B2818]">{<Heart size={17} className={wishlist.includes(p.id) ? "fill-[#DE7E49] text-[#DE7E49]" : "text-[#EAD8C8]"}/>}</button>
-                  </div>
-                  <div className="p-3.5">
-                    <p className="text-[10px] text-[#C88A61] uppercase tracking-wider">{p.category}</p>
-                    <h3 className="font-bold text-sm mt-1 min-h-10">{p.name}</h3>
-                    <p className="text-[11px] text-[#BDA995] min-h-7">{p.description}</p>
-                    <div className="flex items-center gap-1 mt-2 text-xs text-[#F2B56C]"><Star size={13} className="fill-current"/><b>{p.rating}</b><span className="text-[#9F8A78]">({p.reviews})</span></div>
-                    <div className="flex items-baseline gap-2 mt-2"><span className="text-lg font-extrabold">{money(p.price)}</span><span className="text-[11px] line-through text-[#9F8A78]">{money(p.mrp)}</span></div>
-                    <p className="flex items-center gap-1 text-[10px] text-[#9FC4A9] mt-2"><Truck size={12}/>{p.delivery}</p>
-                    {cart[p.id] ? <div className="mt-3 flex items-center justify-between rounded-lg border border-[#8D4D2B] bg-[#2D1B11] p-1.5"><button onClick={() => changeQty(p.id, -1)} className="p-1.5 rounded hover:bg-[#52301D]"><Minus size={15}/></button><span className="text-sm font-bold">{cart[p.id]} in cart</span><button onClick={() => changeQty(p.id, 1)} className="p-1.5 rounded hover:bg-[#52301D]"><Plus size={15}/></button></div> : <button onClick={() => addToCart(p.id)} className="mt-3 w-full rounded-lg bg-[#C86D3B] hover:bg-[#DE7E49] text-[#1A0E08] font-bold text-xs py-2.5 flex items-center justify-center gap-2"><ShoppingCart size={15}/> Add to cart</button>}
-                  </div>
-                </article>;
+          <div className="transcript-scroll" aria-live="polite">
+            <div className="transcript-inner">
+              {messages.map((message) => {
+                const isReplaying = playingMessageId === message.id;
+                const actionTone =
+                  message.action === "ESCALATE_HUMAN" ||
+                  message.telemetry?.priority === "HIGH"
+                    ? "alert"
+                    : message.dbMutated
+                      ? "saved"
+                      : "accent";
+
+                return (
+                  <article
+                    key={message.id}
+                    className={`transcript-entry ${message.role}`}
+                  >
+                    <div className="entry-gutter">
+                      <span className="entry-speaker">
+                        {message.role === "user" ? "Dispatcher" : "Desk · Kajal"}
+                      </span>
+                      <span className="entry-time">{message.timestamp}</span>
+                      {message.orderId && (
+                        <span className="entry-order-tag">{message.orderId}</span>
+                      )}
+                    </div>
+
+                    <div className="entry-content">
+                      <p className="entry-text">
+                        {message.dtmfDigit && (
+                          <span className="entry-dtmf-badge">
+                            DTMF #{message.dtmfDigit}
+                          </span>
+                        )}
+                        {message.text}
+                      </p>
+
+                      {(message.telemetry || message.role === "assistant") && (
+                        <div className="entry-footer">
+                          {message.telemetry && (
+                            <div className="telemetry-strip">
+                              <span className="tele-chip accent">
+                                {parseShortEngineName(message.telemetry.engine)}
+                              </span>
+                              <span className="tele-chip">DynamoDB</span>
+                              <span className="tele-chip">
+                                {message.telemetry.latency_ms}ms
+                              </span>
+                              <span className="tele-chip">
+                                {message.telemetry.detected_language}
+                              </span>
+                              {message.action && message.action !== "NONE" && (
+                                <span className={`tele-chip ${actionTone}`}>
+                                  {message.action}
+                                </span>
+                              )}
+                              {message.dbMutated && (
+                                <span className="tele-chip saved">DB SYNCED</span>
+                              )}
+                              {message.telemetry.ticket_id && (
+                                <span className="tele-chip alert">
+                                  {message.telemetry.ticket_id}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {message.role === "assistant" && (
+                            <button
+                              type="button"
+                              className={`replay-btn ${isReplaying ? "active" : ""}`}
+                              onClick={() =>
+                                playAudio(message.id, message.audioBase64, message.text)
+                              }
+                            >
+                              <Volume2 size={11} />
+                              {isReplaying ? "Playing" : "Replay"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {message.reason && (
+                        <p className="entry-reason">Audit: {message.reason}</p>
+                      )}
+                    </div>
+                  </article>
+                );
               })}
+
+              {loading && (
+                <div className="resolving-row">
+                  <span className="entry-time">{formatTimeNow()}</span>
+                  <div className="resolving-label">
+                    <span className="resolving-dot" />
+                    Processing with Amazon Nova Lite &amp; DynamoDB
+                  </div>
+                </div>
+              )}
+
+              <div ref={transcriptEndRef} />
             </div>
-            {visibleProducts.length === 0 && <div className="rounded-xl border border-dashed border-[#5C3D2E] p-10 text-center text-sm text-[#BDA995]">No products match your search. Try another keyword or category.</div>}
           </div>
 
-          {/* AI shopping assistant */}
-          <aside className="lg:sticky lg:top-4 rounded-2xl border border-[#704126] bg-[#1F1611] overflow-hidden">
-            <div className="flex items-center justify-between p-4 border-b border-[#3D2B20] bg-[#29190F]">
-              <div className="flex items-center gap-2"><div className="h-9 w-9 rounded-full bg-[#C86D3B] text-[#1A0E08] grid place-items-center"><Sparkles size={18}/></div><div><h3 className="font-bold text-sm">BhashaConnect AI</h3><p className="text-[10px] text-[#9FC4A9]">● Support assistant</p></div></div>
-              <button onClick={() => setSupportOpen(false)} className="text-[#BDA995] hover:text-white"><X size={17}/></button>
-            </div>
-            <div className="p-3 space-y-3">
-              <div className="rounded-xl bg-[#2B1D14] p-3 text-xs leading-relaxed text-[#EAD8C8]">Namaste! Main aapki shopping mein help kar sakta hoon. Product suggestions ya order support chahiye?</div>
-              <div className="flex flex-wrap gap-1.5">{SAMPLE_PROMPTS.map((s) => <button key={s.label} disabled={loading} onClick={() => { setSupportOpen(true); sendMessage(s.text); }} className="rounded-full border border-[#5C3D2E] px-2.5 py-1.5 text-[10px] text-[#E2C8B2] hover:border-[#C86D3B] disabled:opacity-50">{s.label}</button>)}</div>
-              <button onClick={() => setSupportOpen(true)} className="w-full rounded-lg border border-[#8D4D2B] py-2 text-xs font-semibold text-[#F0B18A] hover:bg-[#382116]">Open full AI support chat <ArrowRight size={13} className="inline ml-1"/></button>
-            </div>
-            <div className="px-3 pb-3 text-[10px] text-[#9F8A78] flex items-center gap-1"><Activity size={12}/> {latestTelemetry ? `${latestTelemetry.engine} · ${latestTelemetry.latency_ms}ms` : "AI support connected when you send a request"}</div>
-          </aside>
-        </section>
+          <div className="controls-dock">
+            <div className="dock-toolbar">
+              <div className="scenario-strip">
+                {scenarios.map((scenario) => (
+                  <button
+                    key={scenario.label}
+                    type="button"
+                    className="scenario-btn"
+                    disabled={loading}
+                    onClick={() => void sendMessage(scenario.text)}
+                  >
+                    <span className="scenario-idx">{scenario.index}</span>
+                    {scenario.label}
+                  </button>
+                ))}
+              </div>
 
-        {/* Trust strip */}
-        <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {([
-            [ShieldCheck,"Secure & trusted","Your data is handled carefully"],
-            [Truck,"Delivery updates","Check order status with AI"],
-            [RotateCcw,"Returns assistance","Get help with return requests"],
-            [Headphones,"Language-first support","Hinglish, Hindi and English"]
-          ] as Array<[React.ElementType, string, string]>).map(([Icon, title, desc]) => <div key={title} className="flex items-center gap-3 rounded-xl border border-[#3D2B20] bg-[#1F1611] p-4"><div className="text-[#DE7E49]"><Icon size={23}/></div><div><p className="text-xs font-bold">{title}</p><p className="text-[10px] text-[#A99583] mt-1">{desc}</p></div></div>)}
-        </section>
-      </div>
+              <button
+                type="button"
+                className={`keypad-toggle-btn ${showKeypad ? "active" : ""}`}
+                onClick={() => setShowKeypad((visible) => !visible)}
+                aria-expanded={showKeypad}
+              >
+                <Keyboard size={13} />
+                IVR Keypad
+              </button>
+            </div>
 
-      {/* Footer */}
-      <footer className="border-t border-[#3D2B20] bg-[#100A07] mt-8">
-        <div className="mx-auto max-w-[1440px] px-4 lg:px-7 py-6 flex flex-wrap justify-between gap-3 text-xs text-[#A99583]">
-          <span>© {new Date().getFullYear()} BhashaConnect AI · Demo storefront</span>
-          <span>Product catalogue and cart are demo-only; checkout/payment is not connected.</span>
+            {showKeypad && (
+              <div className="dtmf-housing" role="group" aria-label="IVR DTMF Keypad">
+                <div className="dtmf-housing-head">
+                  <span>Dual-Tone Multi-Frequency Console</span>
+                  <span>Target: {activeOrder?.order_id ?? selectedOrderId}</span>
+                </div>
+                <div className="dtmf-grid">
+                  {DTMF_OPTIONS.map((option) => (
+                    <button
+                      key={option.digit}
+                      type="button"
+                      className="dtmf-key"
+                      disabled={loading}
+                      onClick={() =>
+                        void sendMessage(
+                          option.prompt,
+                          activeOrder?.order_id ?? selectedOrderId,
+                          option.digit
+                        )
+                      }
+                    >
+                      <span className="dtmf-digit">{option.digit}</span>
+                      <span className="dtmf-meta">
+                        <strong>{option.label}</strong>
+                        <span>{option.freqLabel} Hz</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="composer-row">
+              <button
+                type="button"
+                className={`composer-mic ${listening ? "active" : ""}`}
+                onClick={toggleMic}
+                aria-label={listening ? "Stop voice input" : "Start voice input"}
+              >
+                {listening ? <MicOff size={16} /> : <Mic size={16} />}
+              </button>
+              <input
+                type="text"
+                className="composer-input"
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void sendMessage();
+                  }
+                }}
+                placeholder="Apna Hinglish, Hindi, ya English message likhein..."
+                aria-label="Dispatch message"
+              />
+              <button
+                type="button"
+                className="composer-send"
+                disabled={loading || input.trim().length === 0}
+                onClick={() => void sendMessage()}
+              >
+                <Send size={14} />
+                Resolve
+              </button>
+            </div>
+          </div>
         </div>
-      </footer>
 
-      {/* Cart drawer */}
-      {cartOpen && <div className="fixed inset-0 z-50 bg-black/65 flex justify-end" onClick={() => setCartOpen(false)}>
-        <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md h-full bg-[#1F1611] border-l border-[#5C3D2E] p-5 overflow-y-auto">
-          <div className="flex justify-between items-center border-b border-[#3D2B20] pb-4"><h2 className="text-xl font-bold">Your cart <span className="text-sm text-[#A99583]">({cartCount})</span></h2><button onClick={() => setCartOpen(false)}><X/></button></div>
-          <div className="space-y-3 py-4">{PRODUCTS.filter((p) => cart[p.id]).map((p) => <div key={p.id} className="flex gap-3 border-b border-[#3D2B20] pb-3"><div className="w-16 h-16 rounded-lg bg-[#382419] grid place-items-center text-3xl">{p.image}</div><div className="flex-1"><p className="text-sm font-bold">{p.name}</p><p className="text-xs text-[#C4B09D] mt-1">{money(p.price)}</p><div className="flex items-center gap-3 mt-2"><button onClick={() => changeQty(p.id,-1)}><Minus size={14}/></button><span className="text-xs">{cart[p.id]}</span><button onClick={() => changeQty(p.id,1)}><Plus size={14}/></button></div></div><b className="text-sm">{money(p.price * cart[p.id])}</b></div>)}</div>
-          <div className="border-t border-[#3D2B20] pt-4 flex justify-between font-bold"><span>Subtotal</span><span>{money(cartTotal)}</span></div>
-          <p className="text-[11px] text-[#A99583] mt-3">This is a frontend demo cart. No checkout, payment, or order placement API is configured.</p>
-          <button onClick={() => setCartOpen(false)} className="w-full mt-5 rounded-lg bg-[#C86D3B] text-[#1A0E08] font-bold py-3">Continue browsing</button>
-        </div>
-      </div>}
-
-      {/* Track order modal */}
-      {trackingOpen && <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center p-4" onClick={() => setTrackingOpen(false)}>
-        <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-2xl border border-[#704126] bg-[#1F1611] p-6">
-          <div className="flex justify-between items-center"><h2 className="text-lg font-bold">Track your order</h2><button onClick={() => setTrackingOpen(false)}><X size={18}/></button></div>
-          <p className="text-xs text-[#BDA995] mt-2">Enter the order ID associated with your purchase.</p>
-          <input value={trackingId} onChange={(e) => setTrackingId(e.target.value)} onKeyDown={(e) => e.key === "Enter" && trackOrder()} placeholder="e.g. ORD-102" className="w-full mt-4 rounded-lg bg-[#140E0A] border border-[#5C3D2E] px-3 py-3 text-sm outline-none focus:border-[#C86D3B]"/>
-          {orders.length > 0 && <div className="mt-3"><p className="text-[10px] text-[#9F8A78] mb-2">Available demo orders</p><div className="flex flex-wrap gap-2">{orders.slice(0,5).map((o) => <button key={o.order_id} onClick={() => setTrackingId(o.order_id)} className="rounded-md border border-[#5C3D2E] px-2 py-1 text-[10px] hover:border-[#C86D3B]">{o.order_id}</button>)}</div></div>}
-          <button onClick={trackOrder} disabled={!trackingId.trim()} className="w-full mt-4 rounded-lg bg-[#C86D3B] hover:bg-[#DE7E49] text-[#1A0E08] font-bold py-3 disabled:opacity-40">Track with BhashaConnect AI</button>
-        </div>
-      </div>}
-
-      {/* Full AI support drawer */}
-      {supportOpen && <div className="fixed inset-0 z-50 bg-black/70 flex justify-end" onClick={() => setSupportOpen(false)}>
-        <section onClick={(e) => e.stopPropagation()} className="w-full max-w-xl h-full bg-[#1F1611] border-l border-[#5C3D2E] flex flex-col">
-          <div className="p-4 border-b border-[#3D2B20] flex items-center justify-between bg-[#29190F]">
-            <div><h2 className="font-bold">BhashaConnect AI Support</h2><p className="text-[10px] text-[#9FC4A9] mt-1">● Ready to assist · {language}</p></div>
-            <div className="flex items-center gap-2"><select value={selectedOrderId} onChange={(e) => setSelectedOrderId(e.target.value)} className="max-w-36 bg-[#140E0A] border border-[#5C3D2E] rounded-lg p-2 text-[10px]">{orders.map((o) => <option key={o.order_id} value={o.order_id}>{o.order_id}</option>)}</select><button onClick={() => setSupportOpen(false)}><X/></button></div>
-          </div>
-          {activeOrder && <div className="m-3 rounded-xl border border-[#3D2B20] bg-[#140E0A] p-3 text-xs"><div className="flex justify-between"><b>{activeOrder.order_id} · {activeOrder.item}</b><span className="text-[#9FC4A9]">{activeOrder.status}</span></div><p className="text-[#BDA995] mt-1 flex gap-1"><MapPin size={12}/>{activeOrder.address}</p><p className="text-[#BDA995] mt-1 flex gap-1"><Clock3 size={12}/>ETA: {activeOrder.eta}</p></div>}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {messages.map((m, i) => <div key={i} className={`max-w-[88%] rounded-2xl p-3 text-sm ${m.role === "user" ? "ml-auto bg-[#63351F] text-[#FFF2E7]" : "mr-auto bg-[#2B1D14] border border-[#493020] text-[#F5EBE0]"}`}>
-              <p className="whitespace-pre-wrap leading-relaxed">{m.text}</p>
-              {m.role === "assistant" && <button onClick={() => playAudio(m.audioBase64, m.text)} className="mt-2 text-[#E0A27A]"><Volume2 size={15}/></button>}
-              {m.action && <div className="mt-2 pt-2 border-t border-[#5C3D2E] text-[10px] space-y-1"><p className="text-[#F0A16D] font-semibold">{m.action}</p>{m.dbMutated && <p className="text-[#9FC4A9] flex items-center gap-1"><CheckCircle2 size={12}/> Order data synced</p>}{m.telemetry && <p className="text-[#BDA995]">{m.telemetry.engine} · {m.telemetry.matched_order_id} · {m.telemetry.latency_ms}ms</p>}{m.reason && <p className="text-[#A99583]">{m.reason}</p>}</div>}
-            </div>)}
-            {loading && <div className="text-xs text-[#E0A27A] flex items-center gap-2"><Sparkles size={14} className="animate-pulse"/> BhashaConnect AI is working...</div>}
-            <div ref={chatEndRef}/>
-          </div>
-          <div className="p-3 border-t border-[#3D2B20]">
-            <div className="flex gap-2">
-              <button onClick={toggleMic} title="Voice input" className={`rounded-xl border px-3 ${listening ? "border-red-500 text-red-400" : "border-[#5C3D2E] text-[#E0A27A]"}`}>{listening ? <MicOff size={18}/> : <Mic size={18}/>}</button>
-              <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sendMessage()} placeholder="Type in Hinglish, Hindi or English..." className="flex-1 min-w-0 rounded-xl bg-[#140E0A] border border-[#5C3D2E] px-3 py-3 text-sm outline-none focus:border-[#C86D3B]"/>
-              <button onClick={() => sendMessage()} disabled={loading || !input.trim()} className="rounded-xl bg-[#C86D3B] hover:bg-[#DE7E49] text-[#1A0E08] px-4 disabled:opacity-40"><Send size={18}/></button>
+        {/* ───────── Right Pane: Physical Waybill & DynamoDB Manifest ───────── */}
+        <aside className="manifest-pane">
+          <div className="manifest-head">
+            <div className="manifest-head-titles">
+              <span>Live DynamoDB Manifest</span>
+              <strong>
+                Courier Waybills
+                <span className="manifest-count">{orders.length}</span>
+              </strong>
             </div>
-            <p className="text-[10px] text-[#8F7D6D] mt-2">Voice replies use the existing Polly audio response when available.</p>
+
+            <div className="manifest-actions">
+              <button
+                type="button"
+                className="manifest-btn accent"
+                onClick={() => setShowNewWaybill((visible) => !visible)}
+                aria-expanded={showNewWaybill}
+              >
+                <Plus size={13} />
+                New Waybill
+              </button>
+              <button
+                type="button"
+                className="manifest-btn"
+                disabled={loading}
+                onClick={() => void handleSeed()}
+                title="Reset demo orders in DynamoDB"
+              >
+                <RefreshCw size={12} />
+                Reset Demo
+              </button>
+            </div>
           </div>
-        </section>
-      </div>}
+
+          {showNewWaybill && (
+            <form className="waybill-drawer" onSubmit={handleCreateWaybill}>
+              <div className="drawer-head">
+                <span>Create Dispatch Waybill</span>
+                <button
+                  type="button"
+                  className="icon-btn-bare"
+                  onClick={() => setShowNewWaybill(false)}
+                  aria-label="Close new waybill drawer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="drawer-grid">
+                <input
+                  type="text"
+                  required
+                  placeholder="Customer name"
+                  value={newOrderForm.customer_name}
+                  onChange={(event) =>
+                    setNewOrderForm({
+                      ...newOrderForm,
+                      customer_name: event.target.value,
+                    })
+                  }
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Item description"
+                  value={newOrderForm.item}
+                  onChange={(event) =>
+                    setNewOrderForm({ ...newOrderForm, item: event.target.value })
+                  }
+                />
+                <input
+                  type="text"
+                  required
+                  className="drawer-span-2"
+                  placeholder="Delivery address with landmark"
+                  value={newOrderForm.address}
+                  onChange={(event) =>
+                    setNewOrderForm({ ...newOrderForm, address: event.target.value })
+                  }
+                />
+                <div className="drawer-submit-row">
+                  <input
+                    type="text"
+                    placeholder="₹2,499"
+                    value={newOrderForm.amount}
+                    onChange={(event) =>
+                      setNewOrderForm({ ...newOrderForm, amount: event.target.value })
+                    }
+                  />
+                  <input
+                    type="text"
+                    placeholder="Tomorrow by 6:00 PM"
+                    value={newOrderForm.eta}
+                    onChange={(event) =>
+                      setNewOrderForm({ ...newOrderForm, eta: event.target.value })
+                    }
+                  />
+                  <button
+                    type="submit"
+                    className="drawer-submit-btn"
+                    disabled={loading}
+                  >
+                    Create
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div className="waybill-list">
+            {orders.map((order) => (
+              <WaybillCard
+                key={order.order_id}
+                order={order}
+                active={activeOrder?.order_id === order.order_id}
+                busy={loading}
+                fallbackCity={profile.city}
+                onSelect={setSelectedOrderId}
+                onVerifyLandmark={handleVerifyLandmark}
+              />
+            ))}
+
+            {orders.length === 0 && (
+              <button
+                type="button"
+                className="empty-manifest"
+                onClick={() => void handleSeed()}
+                disabled={loading}
+              >
+                <Database size={18} />
+                <span>No active waybills found in DynamoDB.</span>
+                <span>Click to seed demo manifest (ORD-101 to ORD-103)</span>
+              </button>
+            )}
+          </div>
+
+          <div className="whatsapp-dock">
+            <div className="whatsapp-head">
+              <div className="whatsapp-title">
+                <span className="whatsapp-seal" aria-hidden="true">
+                  <Check size={10} />
+                </span>
+                <span>Live Customer WhatsApp Dispatch</span>
+              </div>
+              <button
+                type="button"
+                className="whatsapp-copy-btn"
+                onClick={handleCopyWhatsapp}
+                disabled={!activeOrder}
+              >
+                {copied ? <Check size={11} /> : <Copy size={11} />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+
+            <div className="whatsapp-slip">
+              {activeOrder && (
+                <div className="whatsapp-recipient">
+                  TO: {activeOrder.customer_name} · {activeOrder.order_id} · {activeCity}
+                </div>
+              )}
+              <p>{whatsappPreview}</p>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      {toast && (
+        <div className={`toast-banner ${toast.tone}`} role="status">
+          {toast.message}
+        </div>
+      )}
     </main>
   );
 }
