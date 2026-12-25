@@ -389,7 +389,7 @@ export default function BhashaConnectStorefront() {
             </div>
             <div className="p-3 space-y-3">
               <div className="rounded-xl bg-[#2B1D14] p-3 text-xs leading-relaxed text-[#EAD8C8]">Namaste! Main aapki shopping mein help kar sakta hoon. Product suggestions ya order support chahiye?</div>
-              <div className="flex flex-wrap gap-1.5">{SAMPLE_PROMPTS.map((s) => <button key={s.label} disabled={loading} onClick={() => sendMessage(s.text)} className="rounded-full border border-[#5C3D2E] px-2.5 py-1.5 text-[10px] text-[#E2C8B2] hover:border-[#C86D3B] disabled:opacity-50">{s.label}</button>)}</div>
+              <div className="flex flex-wrap gap-1.5">{SAMPLE_PROMPTS.map((s) => <button key={s.label} disabled={loading} onClick={() => { setSupportOpen(true); sendMessage(s.text); }} className="rounded-full border border-[#5C3D2E] px-2.5 py-1.5 text-[10px] text-[#E2C8B2] hover:border-[#C86D3B] disabled:opacity-50">{s.label}</button>)}</div>
               <button onClick={() => setSupportOpen(true)} className="w-full rounded-lg border border-[#8D4D2B] py-2 text-xs font-semibold text-[#F0B18A] hover:bg-[#382116]">Open full AI support chat <ArrowRight size={13} className="inline ml-1"/></button>
             </div>
             <div className="px-3 pb-3 text-[10px] text-[#9F8A78] flex items-center gap-1"><Activity size={12}/> {latestTelemetry ? `${latestTelemetry.engine} · ${latestTelemetry.latency_ms}ms` : "AI support connected when you send a request"}</div>
@@ -398,12 +398,12 @@ export default function BhashaConnectStorefront() {
 
         {/* Trust strip */}
         <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[
+          {([
             [ShieldCheck,"Secure & trusted","Your data is handled carefully"],
             [Truck,"Delivery updates","Check order status with AI"],
             [RotateCcw,"Returns assistance","Get help with return requests"],
             [Headphones,"Language-first support","Hinglish, Hindi and English"]
-          ].map(([Icon, title, desc]: any) => <div key={title} className="flex items-center gap-3 rounded-xl border border-[#3D2B20] bg-[#1F1611] p-4"><div className="text-[#DE7E49]"><Icon size={23}/></div><div><p className="text-xs font-bold">{title}</p><p className="text-[10px] text-[#A99583] mt-1">{desc}</p></div></div>)}
+          ] as Array<[React.ElementType, string, string]>).map(([Icon, title, desc]) => <div key={title} className="flex items-center gap-3 rounded-xl border border-[#3D2B20] bg-[#1F1611] p-4"><div className="text-[#DE7E49]"><Icon size={23}/></div><div><p className="text-xs font-bold">{title}</p><p className="text-[10px] text-[#A99583] mt-1">{desc}</p></div></div>)}
         </section>
       </div>
 
